@@ -1,7 +1,7 @@
 import React from 'react'
 import { clinicName } from '../clinicName'
 import { referralTreatmentEntries } from '../referralTreatment'
-import { ageFrom, branchMaster, caseInfo } from '../data'
+import { addDays, ageFrom, branchMaster, caseInfo, recordedDoseScheduledDate } from '../data'
 import { BrandLogo } from '../components'
 import { bodySitePoint } from '../bodySite'
 const bodyMap='/arc-male-body-map.jpg'
@@ -12,9 +12,9 @@ const slash=(d,full)=>{if(!d)return '';const [y,m,da]=d.slice(0,10).split('-');r
 const paperDays=[
  {day:'D0',title:'DAY 0',given:'Anti - Rabies day 0 given',next:'Day 3',idOpts:true},
  {day:'D3',title:'DAY 3',given:'Anti - Rabies day 3 given',next:'Day 7',idOpts:true},
- {day:'D7',title:'DAY 7',given:'Anti - Rabies day 7 given',next:'Day 28/30',idOpts:true},
+ {day:'D7',title:'DAY 7',given:'Anti - Rabies day 7 given',next:'Day 21/28',idOpts:true},
  {day:'D14',title:'DAY 14',given:'Anti - Rabies day 14 given',next:'',idOpts:false},
- {day:'D28',title:'DAY 21/28',given:'Anti - Rabies day 21 given',next:'',idOpts:true}
+ {day:'D28',title:'DAY 21/28',given:'Anti - Rabies day 21/28 given',next:'',idOpts:true}
 ]
 
 function ClearPrintSignature({src, className, alt, strengthen = false}){
@@ -57,27 +57,27 @@ function ClearPrintSignature({src, className, alt, strengthen = false}){
  return <img className={className} src={prepared} alt={alt||''}/>
 }
 
-function DoseBlock({row,g}){
- const two=/2 sites/i.test(g?.dose||''),one=/1 site/i.test(g?.dose||''),im=/IM/i.test(g?.dose||'')
+function DoseBlock({row,g,booster,scheduled}){
+ const two=/2 sites/i.test(g?.dose||''),four=/4 sites/i.test(g?.dose||''),one=/1 site/i.test(g?.dose||''),im=/IM/i.test(g?.dose||'')
  const alive=g?.animalStatus==='Alive',lost=g?.animalStatus==='Lost/Stray',dead=g?.animalStatus==='Dead'
  const next=row.next?(g?.advised?g.advised.replace(/^Advised to come back:\s*/i,'').replace(/\s*·\s*.*$/,''):row.next):''
  return <div className="arc-dose">
   <div className="arc-dose-meta">
    <span className="arc-dose-label">Date/Time</span>
-   <b className="arc-dose-date">{g?slash(g.date).replaceAll(' ',''):'__/__/26'}</b>
-   <small className="arc-dose-time">{g?.time||'__:__'}</small>
-   <span className="arc-dose-label arc-vaccinator-label">{g&&!g.signature?'Vaccinator · signature pending':'Vaccinator'}</span>
-   <span className="arc-vaccinator-signed">{g?.signature&&<ClearPrintSignature src={g.signature} className="arc-vaccinator-signature" alt="Vaccinator signature" strengthen/>}<em className="arc-vaccinator-name">{g?.vaccinator||'__________'}</em></span>
+   <b className="arc-dose-date">{scheduled?slash(scheduled).replaceAll(' ',''):'__/__/26'}</b>
+   <small className="arc-dose-time">{g?.externalFacility?'Time not reported':g?.time||'__:__'}</small>
+   <span className="arc-dose-label arc-vaccinator-label">{g?.externalFacility?'Another facility':g&&!g.signature?'Vaccinator · signature pending':'Vaccinator'}</span>
+   <span className="arc-vaccinator-signed">{g?.signature&&<ClearPrintSignature src={g.signature} className="arc-vaccinator-signature" alt="Vaccinator signature" strengthen/>}<em className="arc-vaccinator-name">{g?.externalFacility?(g.externalFacility+' · patient-reported'):(g?.vaccinator||'__________')}</em></span>
   </div>
   <div className="arc-dose-body">
    <div className="arc-dose-heading"><strong>{row.title}</strong><strong>L / R</strong></div>
    <label className="arc-dose-given"><Box on={!!g}/> {row.given}</label>
    <div className={'arc-dose-options'+(row.idOpts?'':' im-only')}>
-    {row.idOpts&&<label><Box on={two}/> 0.1 ml x 2 sites ID</label>}
+    {row.idOpts&&<label><Box on={two}/> 0.1 ml x 2 sites ID</label>}{booster&&row.day==='D0'&&<label><Box on={four}/> 0.1 ml x 4 sites ID</label>}
     <label className="arc-im-option"><Box on={im}/> 1 vial IM</label>
     {row.idOpts&&<label><Box on={one}/> 0.1 ml x 1 site ID</label>}
    </div>
-   {row.next&&<label className="arc-dose-advice"><Box on={!!g&&!!next}/> Advised to come back for {next}</label>}
+   {four?<span className="arc-dose-advice">Booster complete</span>:row.next&&<label className="arc-dose-advice"><Box on={!!g&&!!next}/> Advised to come back for {next}</label>}
    <div className="arc-animal-status"><label><Box on={alive}/> ALIVE</label><label><Box on={lost}/> LOST/STRAY</label><label><Box on={dead}/> DEAD</label></div>
   </div>
  </div>
@@ -335,7 +335,7 @@ export function RerSheet({e,p,doses}){
   </div>
 
   <div className="arc-lower">
-   <div className="arc-doses">{paperDays.map(row=><DoseBlock key={row.day} row={row} g={info.given.find(x=>x.day===row.day)}/>)}</div>
+   <div className="arc-doses">{paperDays.filter(row=>row.day!=='D14'||e.regimen==='IM'||info.given.some(x=>x.day==='D14')).map(row=><DoseBlock key={row.day} row={row} booster={e.booster} scheduled={recordedDoseScheduledDate(row.day,info.given,addDays)} g={info.given.find(x=>x.day===row.day||(e.preExp&&row.day==='D28'&&x.day==='D21'))}/>)}</div>
    <div className="arc-side">
     <div className="arc-panel arc-consent-panel">
      <h3>CONSENT FORM</h3>

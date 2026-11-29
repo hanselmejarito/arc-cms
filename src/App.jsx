@@ -1,4 +1,5 @@
 'use client'
+import { restoreWorkspaceBranch, saveWorkspaceBranch, clearWorkspaceBranch } from './workspaceBranch'
 import React from 'react'
 import { formatTime12 } from './timeFormat'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
@@ -83,7 +84,9 @@ export default function App(){
  React.useEffect(()=>{document.documentElement.dataset.theme=theme},[theme])
  React.useEffect(()=>{try{['clinic-page','clinic-focus','clinic-patient','clinic-encounter'].forEach(k=>localStorage.removeItem(k))}catch{}},[])
  const role=user?.role||'Superadmin'
- const [branch,setBranch]=React.useState('All branches')
+ const [branch,setBranchState]=React.useState('All branches')
+ const workspaceStorage=()=>{try{return window.sessionStorage}catch{return null}}
+ const setBranch=value=>{setBranchState(value);saveWorkspaceBranch(user,value,workspaceStorage())}
  const [sidebar,setSidebar]=React.useState(true)
  const [mobile,setMobile]=React.useState(false)
  const [profileMenu,setProfileMenu]=React.useState(false)
@@ -144,11 +147,12 @@ export default function App(){
  }
  const startSession=async u=>{
   setUser(u)
-  setBranch(u.allBranches?'All branches':(u.branchName||u.homeBranchName||'Guimba'))
-  applyClinical(await loadClinical())
+  const data=await loadClinical()
+  setBranchState(restoreWorkspaceBranch(u,data.branches?.length?data.branches:seedBranches,workspaceStorage()))
+  applyClinical(data)
   setLogged(true)
  }
- React.useEffect(()=>{let live=true,done=false;const boot=async()=>{try{const result=await loadSessionBootstrap(meApi,loadClinical);if(!live)return;if(result.authenticated){setUser(result.user);setBranch(result.user.allBranches?'All branches':(result.user.branchName||result.user.homeBranchName||'Guimba'));applyClinical(result.data);setLogged(true)}else setLogged(false);setBootError('')}catch{if(live)setBootError('Unable to check your session or load clinic data. Check your connection and try again.')}finally{done=true;if(live)setReady(true)}};const t=setTimeout(()=>{if(live&&!done){setBootError('The server is taking longer than expected. Check your connection or try again.');setReady(true)}},8000);boot();return()=>{live=false;clearTimeout(t)}},[bootAttempt])
+ React.useEffect(()=>{let live=true,done=false;const boot=async()=>{try{const result=await loadSessionBootstrap(meApi,loadClinical);if(!live)return;if(result.authenticated){setUser(result.user);setBranchState(restoreWorkspaceBranch(result.user,result.data.branches?.length?result.data.branches:seedBranches,workspaceStorage()));applyClinical(result.data);setLogged(true)}else setLogged(false);setBootError('')}catch{if(live)setBootError('Unable to check your session or load clinic data. Check your connection and try again.')}finally{done=true;if(live)setReady(true)}};const t=setTimeout(()=>{if(live&&!done){setBootError('The server is taking longer than expected. Check your connection or try again.');setReady(true)}},8000);boot();return()=>{live=false;clearTimeout(t)}},[bootAttempt])
  React.useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(null),4000);return()=>clearTimeout(t)}},[toast])
  React.useEffect(()=>{if(!logged||!user)return;const need=page==='profile'?'patients':page;if(page==='dashboard')return;if(!can(user.role,need))router.replace('/')},[logged,user,page,router])
  React.useEffect(()=>{if(logged&&route.page==='login')router.replace('/')},[logged,route.page,router])
@@ -183,7 +187,7 @@ export default function App(){
  const timeOut=async(refresh=true)=>{if(!record?.in||record.out)return;try{const saved=await timeOutApi();setAttendance(log=>log.map(x=>x.date===today&&(!x.userId||x.userId===user?.id)?saved:x));if(user?.temporaryBranchEnabled&&refresh!==false){refreshDuty();return}notify('Time Out recorded at '+formatTime12(saved.out),'Attendance')}catch(err){notify(err.message,'error')}}
  const nightTimeIn=async(choice)=>{if(user?.temporaryBranchEnabled&&typeof choice!=='string'){pickDuty('night');return}try{const saved=await nightTimeInApi(typeof choice==='string'?{branch:choice}:undefined);setAttendance(log=>[...log.filter(x=>x.id!==saved.id),saved]);setDutySelection(null);if(user?.temporaryBranchEnabled){refreshDuty();return}notify('Night Time In recorded at '+formatTime12(saved.nightIn),'Attendance')}catch(err){notify(err.message,'error')}}
  const nightTimeOut=async(refresh=true)=>{try{const saved=await nightTimeOutApi();setAttendance(log=>log.map(x=>x.id===saved.id?saved:x));if(user?.temporaryBranchEnabled&&refresh!==false){window.location.reload();return}notify('Night Time Out recorded at '+formatTime12(saved.nightOut),'Attendance')}catch(err){notify(err.message,'error')}}
- const doLogout=()=>{logoutApi().catch(()=>{});setUser(null);setLogged(false);setPatientId('');setEncounterId(null);setPatients([]);setEncounters([]);setDoses([]);setNotes([]);setPayments([]);setReferrals([]);setInventory([]);setLedger([]);setReceived([]);setMovements([]);setFinance([]);setRefunds([]);setAttendance([]);setPayrollInputs([]);setContributionOverrides([]);setAttendanceCorrections([]);setOvertimeRequests([]);setEmployees([]);setUsers([]);router.replace('/')}
+ const doLogout=()=>{clearWorkspaceBranch(user,workspaceStorage());logoutApi().catch(()=>{});setUser(null);setLogged(false);setPatientId('');setEncounterId(null);setPatients([]);setEncounters([]);setDoses([]);setNotes([]);setPayments([]);setReferrals([]);setInventory([]);setLedger([]);setReceived([]);setMovements([]);setFinance([]);setRefunds([]);setAttendance([]);setPayrollInputs([]);setContributionOverrides([]);setAttendanceCorrections([]);setOvertimeRequests([]);setEmployees([]);setUsers([]);router.replace('/')}
  const signOut=()=>{setProfileMenu(false);if(clocks&&((record?.in&&!record.out)||(record?.nightIn&&!record.nightOut)))setSignOutPrompt(true);else doLogout()}
  const finishSignOut=async withTimeOut=>{if(withTimeOut){if(record?.nightIn&&!record.nightOut)await nightTimeOut(false);else await timeOut(false)}setSignOutPrompt(false);doLogout()}
  const schedule=buildSchedule(encounters,doses,patients)
@@ -245,7 +249,7 @@ function Login({onLogin,theme,setTheme}){
    <ThemeToggle theme={theme} setTheme={setTheme} className="login-theme"/>
    <form className="login-form" onSubmit={submit}>
     <div className="login-welcome"><h2>Welcome back</h2><p>Sign in to your ARC account</p></div>
-    <label>Email<input required value={email} onChange={e=>setEmail(e.target.value)} placeholder="Email" autoComplete="username"/></label>
+    <label>Username / email<input autoFocus required value={email} onChange={e=>setEmail(e.target.value)} placeholder="Username or email" autoComplete="username"/></label>
     <label>Password<div className="password-field"><input required type={show?'text':'password'} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Password" autoComplete="current-password"/><button type="button" className="password-toggle" onClick={()=>setShow(!show)} aria-label={show?'Hide password':'Show password'} title={show?'Hide password':'Show password'}>{show?<EyeOff size={18}/>:<Eye size={18}/>}</button></div></label>
     <label className="remember"><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/> Remember me on this device</label>
     {error&&<p className="login-error" role="alert">{error}</p>}

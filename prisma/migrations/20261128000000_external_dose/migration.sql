@@ -1,0 +1,1 @@
+ALTER TABLE "Dose" ADD COLUMN "externalFacility" TEXT NOT NULL DEFAULT '', ADD COLUMN "externalSource" TEXT NOT NULL DEFAULT '', ADD COLUMN "externalRemarks" TEXT NOT NULL DEFAULT '';

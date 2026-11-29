@@ -1,0 +1,9 @@
+const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict')
+function load(file,deps={}){const out={};new Function('require','exports','module',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(n=>n in deps?deps[n]:require(n),out,{exports:out});return out}
+const client=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./timeFormat':load('src/timeFormat.js')}),label=load('src/registryDose.js').registryDoseLabel
+const e={id:'E',patientId:'P',registry:'R',branch:'Talugtug',date:'2026-11-01',rer:true,preExp:false,booster:false,category:'III',pepEligible:true,regimen:'ID',animalStatus:'Alive',erig:{},brand:'Bioshoot'}
+const p={id:'P',name:'Synthetic Patient',birthday:'1990-01-01',sex:'Male',address:'Test'}
+const doses=[{encounterId:'E',day:'D0',date:'2026-11-01',branch:'Talugtug'},{encounterId:'E',day:'D3',date:'2026-11-04',branch:'Talugtug'},{encounterId:'E',day:'D7',date:'2026-11-08',branch:'Talugtug',externalFacility:'Manila Clinic',externalSource:'Patient-reported'}]
+const row=client.registryRows([e],doses,[p])[0]
+assert.equal(row.outcome,'C');assert.equal(row.d7,'2026-11-08');assert.equal(label(row.d7,row.doseBranches.d7,e.branch,row.doseExternal.d7),'11/08/26 - Manila Clinic');assert.equal(row.remarks,'Completed in Manila Clinic · patient-reported');assert.equal(label('2026-11-01','Talugtug','Talugtug',true),'11/01/26 - Talugtug');const earlier=client.registryRows([e],[{...doses[0],externalFacility:'Manila'},doses[1]],[p])[0];assert.match(earlier.remarks,/External doses are patient-reported/);assert.equal((earlier.remarks.match(/patient-reported/g)||[]).length,1)
+console.log('External facility and patient-reported source in RER, complete outcome: PASS')

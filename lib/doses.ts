@@ -5,7 +5,7 @@ import { nextId } from './ids.js'
 import { applyConsume, doseUses } from './inventory.js'
 import { auditSavedSignatureUse, resolveStaffSignature } from './staffSignatures.js'
 import { nursesByDuty } from './nurseDuty.js'
-import { TWO_SITE_ID } from '../src/doseSide.js'
+import { FOUR_SITE_ID, TWO_SITE_ID } from '../src/doseSide.js'
 
 type Tx = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'>
 
@@ -52,12 +52,16 @@ export function autoDay0Skip(enc: Encounter, pays: Payment[]) {
   return ''
 }
 
-export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, by: string, prior: { encounterId: string; day: string; date: string; animalStatus?: string }[] = []) {
+export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, by: string, prior: { encounterId: string; day: string; date: string; animalStatus?: string; dose?: string }[] = []) {
+  if (input.dose === FOUR_SITE_ID && (!enc.booster || enc.preExp || enc.regimen !== 'ID' || input.day !== 'D0' || input.side !== 'L/R')) throw new Error('The 4-site ID dose requires booster Day 0 and both sides.')
   if (!enc.preExp && !['Alive', 'Lost/Stray', 'Dead'].includes(input.animalStatus)) throw new Error('Select the status of the biting animal.')
-  const protocol = protocolOf({ ...enc, animalStatus: input.animalStatus }, [...prior, { encounterId: enc.id, day: input.day, date: input.date, animalStatus: input.animalStatus }])
+  const protocol = protocolOf({ ...enc, animalStatus: input.animalStatus }, [...prior, { encounterId: enc.id, day: input.day, date: input.date, dose: input.dose, animalStatus: input.animalStatus }])
   const k = protocol.days.findIndex(x => x[0] === input.day)
   if (k < 0) throw new Error('Day is not on this protocol')
   const next = protocol.days[k + 1]
+  const anchor = input.day === 'D0' ? input.date : (prior.find(d => d.day === 'D0')?.date || enc.seriesStartDate || enc.date)
+  const idPep = !enc.preExp && !enc.booster && enc.regimen !== 'IM'
+  const advised = idPep && input.day === 'D7' ? 'Day 21/28 · optional' : idPep && input.day === 'D28' ? 'Optional dose recorded' : next ? (DAY_LABEL[next[0]] || next[0]) + ' · ' + addDaysUtc(anchor, next[1]) : 'Series complete'
   const servicing = servicingBranch(enc)
   const uses = doseUses(input.dose, enc.vaccine)
   const consumed = await applyConsume(tx, enc.brand, servicing, uses, input.batch || undefined)
@@ -74,7 +78,7 @@ export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, b
       brand: enc.brand,
       batch: input.batch || consumed.line.batch,
       route: input.dose.includes('IM') ? 'IM' : 'ID',
-      advised: next ? (DAY_LABEL[next[0]] || next[0]) + ' · ' + addDaysUtc(input.date, next[1] - protocol.days[k][1]) : 'Series complete',
+      advised,
       animalStatus: input.animalStatus,
       vaccinator: input.vaccinator,
       ...(input.signature ? { signature: input.signature, signatureMethod: input.signatureMethod, signedAt: new Date(), recordedBy: input.recordedBy } : {}),

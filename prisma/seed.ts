@@ -11,7 +11,7 @@ const prisma = new PrismaClient()
 const DEMO_PASSWORD = 'Demo@2026'
 const clinicOnly = process.argv.includes('--clinic')
 const production = process.env.NODE_ENV === 'production'
-const clinicPassword = process.env.SEED_ADMIN_PASSWORD || (production ? '' : DEMO_PASSWORD)
+const clinicPassword = process.env.SEED_ADMIN_PASSWORD || (production ? '' : 'SUPERADMIN')
 
 type Enc = (typeof encounters)[number]
 
@@ -75,10 +75,10 @@ async function main() {
     if (clinicOnly) {
       const passwordHash = clinicPasswordHash
       await tx.user.create({
-        data: { name: 'Admin', email: 'superadmin@arc.clinic', passwordHash, role: 'Superadmin', branchName: null, employeeId: null }
+        data: { name: 'Admin', email: 'SUPERADMIN', passwordHash, role: 'Superadmin', branchName: null, employeeId: null }
       })
       console.log('Seeded empty ARC clinic for live encoding')
-      console.log('  Login: superadmin@arc.clinic (password supplied through SEED_ADMIN_PASSWORD)')
+      console.log('  Login: SUPERADMIN (production password supplied through SEED_ADMIN_PASSWORD)')
       console.log('  Add real staff under Employees. Stock in inventory before Day 0.')
     }
 

@@ -13,7 +13,7 @@ assert.equal(side.validDoseSideCorrection(two,'R',{dose:two,side:'L'}),false)
 const source=fs.readFileSync('src/screens/Clinical.jsx','utf8'),line=source.split(/\r?\n/).find(x=>x.startsWith('function DoseSideChoice('));assert(line)
 const js=ts.transpileModule(line+'\nexports.DoseSideChoice=DoseSideChoice',{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
 let props;function Choice(p){props=p;return React.createElement('div',null,p.label)}
-const out={};new Function('require','exports','Choice','TWO_SITE_ID',js)(require,out,Choice,two)
+const out={};new Function('require','exports','Choice','TWO_SITE_ID','FOUR_SITE_ID',js)(require,out,Choice,two,side.FOUR_SITE_ID)
 let html=renderToStaticMarkup(React.createElement(out.DoseSideChoice,{dose:two,side:'L/R',onChange:()=>{}}));assert.deepEqual(props.value,['L','R']);assert.equal(props.disabled,true);assert.match(html,/Both sides selected/)
 html=renderToStaticMarkup(React.createElement(out.DoseSideChoice,{dose:two,side:'L',onChange:()=>{}}));assert.deepEqual(props.value,['L']);assert.match(html,/Previously saved as L/)
 renderToStaticMarkup(React.createElement(out.DoseSideChoice,{dose:one,side:'R',onChange:()=>{}}));assert.equal(props.value,'R');assert.equal(props.disabled,false)

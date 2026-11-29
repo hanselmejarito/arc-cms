@@ -1,0 +1,10 @@
+const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict'),{z}=require('zod')
+const src=fs.readFileSync('lib/routes/clinical.ts','utf8'),start=src.indexOf("clinicalRouter.post('/encounters/:id/followup-payment'"),end=src.indexOf("clinicalRouter.post('/encounters/:id/followup-review'",start)
+let handler,rows=[],seq=0
+const enc={id:'E',patient:{name:'Synthetic',senior:false,pwd:false},registry:'R',branch:'Guimba',regimen:'ID',preExp:false,booster:false,rer:true,billing:'Walk-in',remark:'',brand:'Bioshoot'}
+const doses=['D0','D3','D7'].map(day=>({encounterId:'E',day,date:'2026-11-01'}))
+const tx={$executeRaw:async()=>1,dose:{findMany:async()=>doses},payment:{findFirst:async()=>null,findMany:async()=>[],create:async({data})=>{rows.push(data);return data}},auditLog:{create:async()=>({})}}
+const deps={clinicalRouter:{post:(_p,_g,h)=>handler=h},requirePage:()=>()=>{},z,prisma:{encounter:{findUnique:async()=>enc},$transaction:async fn=>fn(tx)},inScopeEncounter:()=>true,servicingBranch:()=> 'Guimba',boosterServiceForBrand:()=>null,isBoosterVaccineLine:()=>false,caseInfo:()=>({status:'Complete',next:null}),clinicDate:()=> '2026-11-28',issueTxn:async()=> 'TXN',nextPrefixedId:async()=> 'P'+(++seq),paymentClient:x=>x,SERVICE_PRICES:{'Tetanus Toxoid':300,'ERIG (serum)':2600}}
+new Function(...Object.keys(deps),ts.transpileModule(src.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText)(...Object.values(deps))
+async function main(){const res={statusCode:200,status(n){this.statusCode=n;return this},json(body){this.body=body;return this}};await handler({params:{id:'E'},user:{id:'A',name:'Admin',role:'Admin'},body:{day:'D28',priceCentavos:75000},userAgent:'test'},res);assert.equal(res.statusCode,200);assert.equal(res.body.payments[0].followUpDay,'D28');assert.equal(res.body.payments[0].amount,750);console.log('Optional ID dose payment after completed Day 7: PASS')}
+main().catch(e=>{console.error(e);process.exitCode=1})

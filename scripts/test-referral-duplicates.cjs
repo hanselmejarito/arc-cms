@@ -71,6 +71,7 @@ async function main() {
         const stub = new Proxy({}, {get:()=>()=>{}})
         let sequence=0
         const cdeps={
+          '../consentPolicy.js':load(path.join('lib','consentPolicy.ts'),{}),'../admissionReport.js':load(path.join('lib','admissionReport.ts'),{}),
           '../router.js':router,'../prisma.js':{prisma:db},'../audit.js':{audit:async()=>{},publicAudit:x=>x},
           '../auth.js':{...auth,servicingBranch:e=>e.transferredTo||e.branch},
           '../clinical.js':{...clinical,HIGH_RISK_SITES:new Set(),NURSE_ROLE:'Nurse'},

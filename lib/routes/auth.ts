@@ -16,12 +16,12 @@ const loginSchema = z.object({
 authRouter.post('/login', async (req, res) => {
   const parsed = loginSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid login' })
-  const email = parsed.data.email.trim().toLowerCase()
+  const email = parsed.data.email.trim()
   const user = await prisma.user.findFirst({
-    where: { OR: [{ email }, { email: parsed.data.email.trim() }], status: 'Active' }
+    where: { email: { equals: email, mode: 'insensitive' }, status: 'Active' }
   })
   if (!user || !(await verifyPassword(user.passwordHash, parsed.data.password))) {
-    return res.status(401).json({ error: 'Email or password is incorrect' })
+    return res.status(401).json({ error: 'Username/email or password is incorrect' })
   }
   const token = newToken()
   const remember = !!parsed.data.remember

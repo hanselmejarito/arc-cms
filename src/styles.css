@@ -549,3 +549,38 @@ html.print-admission .soap-signature-overlay{max-width:30mm;max-height:16mm}
 .payslip-sheet + .payslip-sheet{margin-top:20px}@media print{.payslip-sheet + .payslip-sheet{margin-top:0;break-before:page;page-break-before:always}.payslip-sheet{break-inside:avoid;page-break-inside:avoid}}
 
 .dose-choice-layout{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:16px;align-items:start}.dose-choice-layout>div{min-width:0}.dose-choice-layout .card-note{margin-top:8px}@media(max-width:550px){.dose-choice-layout{grid-template-columns:1fr}}
+.clinic-report-print{display:none}
+.clinic-report-note{margin:0 0 14px;color:#687f80;font-size:13px;line-height:1.5}
+.clinic-report-table .table-scroll{border:1px solid #e4eded;border-radius:8px}
+.clinic-report-table .table-scroll th{white-space:normal;line-height:1.35}
+@media print{
+ html.print-clinic-report,html.print-clinic-report body{height:auto!important;overflow:visible!important;background:#fff!important}
+ html.print-clinic-report .app,html.print-clinic-report .main-shell,html.print-clinic-report .content{display:block!important;height:auto!important;min-height:0!important;max-width:none!important;width:auto!important;padding:0!important;margin:0!important;border:0!important;box-shadow:none!important;background:#fff!important;overflow:visible!important;position:static!important}
+ html.print-clinic-report .sidebar,html.print-clinic-report .topbar,html.print-clinic-report .app-footer,html.print-clinic-report .toast,html.print-clinic-report .content>*:not(.clinic-report-print){display:none!important}
+ html.print-clinic-report .clinic-report-print{display:block!important;font-family:Arial,sans-serif;color:#17383a;background:#fff}
+ html.print-clinic-report .clinic-report-print-head{display:flex;align-items:center;gap:5mm;border-bottom:1.2mm solid #edbc00;padding:0 0 4mm;margin-bottom:5mm}
+ html.print-clinic-report .clinic-report-print-logo{display:block;flex:none;width:21mm;height:21mm;border-radius:50%;overflow:hidden;background:#fff} html.print-clinic-report .clinic-report-print-logo img{display:block;width:100%;height:100%;object-fit:cover}
+ html.print-clinic-report .clinic-report-print-logo img.brand-logo-lifemed{object-fit:contain}
+ html.print-clinic-report .clinic-report-print-head strong{font-size:11pt;letter-spacing:.02em}
+ html.print-clinic-report .clinic-report-print-head h1{font-size:16pt;margin:1.5mm 0;color:#17383a}
+ html.print-clinic-report .clinic-report-print-head p,html.print-clinic-report .clinic-report-print-note{font-size:9pt;margin:1mm 0 3mm;color:#4c6668}
+ html.print-clinic-report .clinic-report-print-table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:9pt;line-height:1.3}
+ html.print-clinic-report .clinic-report-print-table thead{display:table-header-group}
+ html.print-clinic-report .clinic-report-print-table th,html.print-clinic-report .clinic-report-print-table td{border:1px solid #b6c7c6;padding:2.5mm;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+ html.print-clinic-report .clinic-report-print-table th{background:#e6f1ef!important;color:#244b4c;font-size:8pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ html.print-clinic-report .clinic-report-print-table tr{break-inside:avoid;page-break-inside:avoid}
+}
+
+.dashboard-grid>.card.clinic-report-table-full{grid-column:1/-1}
+@media print {
+ html.print-rer .arc-doses:has(>.arc-dose:nth-child(4):last-child)>.arc-dose { flex: 1 1 0; }
+}
+
+.admission-status{display:inline-flex;gap:5px;flex-wrap:wrap;align-items:center}
+
+.inventory-rule-details summary{cursor:pointer;color:#087e79;font-weight:700;font-size:13px;padding:6px 0}.inventory-rule-details[open] summary{margin-bottom:12px}.inventory-layout{align-items:start}
+
+.recent-patient-payments{margin:16px 0;padding:14px 16px;border:1px solid #dce8e6;border-radius:10px;background:#f7fbfa}.recent-patient-payments>strong{display:block;color:#244c4e;font-size:14px}.recent-patient-payment-list{margin:8px 0}.recent-patient-payment{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-bottom:1px solid #e4eded}.recent-patient-payment:last-child{border-bottom:0}.recent-patient-payment b{display:block;font-size:13px}.recent-patient-payment small,.recent-patient-payments>small{display:block;color:#789393;font-size:12px;margin-top:3px}.recent-patient-payment>strong{white-space:nowrap;font-size:14px}
+
+/* The app supplies its own accessible password visibility toggle. */
+.password-field input::-ms-reveal,.password-field input::-ms-clear{display:none}

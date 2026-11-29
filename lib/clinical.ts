@@ -24,7 +24,7 @@ const PROTOCOLS: Record<string, { label: string; route: string; days: [string, n
   ID: { label: 'Intradermal (ID)', route: 'ID', days: [['D0', 0], ['D3', 3], ['D7', 7], ['D28', 28]] },
   IM: { label: 'Intramuscular (IM)', route: 'IM', days: [['D0', 0], ['D3', 3], ['D7', 7], ['D14', 14], ['D28', 28]] },
   BOOSTER: { label: 'Booster', route: 'ID', days: [['D0', 0], ['D3', 3]] },
-  PREEXP: { label: 'Pre-exposure (PrEP)', route: 'ID', days: [['D0', 0], ['D7', 7], ['D21', 21]] }
+  PREEXP: { label: 'Pre-exposure (PrEP)', route: 'ID', days: [['D0', 0], ['D7', 7], ['D21', 28]] }
 }
 
 export type EncounterLike = {
@@ -46,7 +46,7 @@ export type EncounterLike = {
   receivingEncounterId?: string | null
 }
 
-export type DoseLike = { encounterId: string; day: string; date: string; animalStatus?: string }
+export type DoseLike = { encounterId: string; day: string; date: string; animalStatus?: string; dose?: string }
 
 const ID_DAYS: [string, number][] = [['D0', 0], ['D3', 3], ['D7', 7], ['D28', 28]]
 const ID_DAYS_D14: [string, number][] = [['D0', 0], ['D3', 3], ['D7', 7], ['D14', 14], ['D28', 28]]
@@ -79,10 +79,9 @@ export function day14Required(e: EncounterLike, allDoses: DoseLike[] = []) {
 export function protocolOf(e: EncounterLike, allDoses: DoseLike[] = []) {
   const route = PROTOCOLS[e.regimen]?.route || 'ID'
   if (e.preExp) return { ...PROTOCOLS.PREEXP, route, label: `Pre-exposure (${route})` }
-  if (e.booster) return { ...PROTOCOLS.BOOSTER, route, label: `Booster (${route})` }
+  if (e.booster) return { ...PROTOCOLS.BOOSTER, days: linkedDoses(e, allDoses).some(d => d.day === 'D0' && d.dose === '0.1 mL × 4 sites ID') ? [['D0', 0]] as [string, number][] : PROTOCOLS.BOOSTER.days, route, label: `Booster (${route})` }
   if (e.regimen === 'IM') return PROTOCOLS.IM
-  if (e.day14Workflow === 'optional') return { label: 'Intradermal (ID)', route: 'ID', days: linkedDoses(e, allDoses).some(d => d.day === 'D14') ? ID_DAYS_D14 : ID_DAYS }
-  return { label: 'Intradermal (ID)', route: 'ID', days: day14Required(e, allDoses) ? ID_DAYS_D14 : ID_DAYS }
+  return { label: 'Intradermal (ID)', route: 'ID', days: ID_DAYS }
 }
 
 export const seriesStart = (e: EncounterLike) => e.seriesStartDate || e.date
@@ -94,30 +93,27 @@ export function linkedDoses(e: EncounterLike, allDoses: DoseLike[]) {
 
 export function scheduleDates(e: EncounterLike, allDoses: DoseLike[]) {
   const given = linkedDoses(e, allDoses)
-  let anchor = seriesStart(e)
-  let anchorOff = 0
+  const anchor = given.find(d => d.day === 'D0')?.date || seriesStart(e)
   const dates: Record<string, { due: string; given: DoseLike | null }> = {}
   for (const [day, off] of protocolOf(e, allDoses).days) {
     const g = given.find(x => x.day === day) || null
-    dates[day] = { due: addDays(anchor, off - anchorOff), given: g }
-    if (g) {
-      anchor = g.date
-      anchorOff = off
-    }
+    dates[day] = { due: addDays(anchor, off), given: g }
   }
   return dates
 }
 
-export function caseInfo(e: EncounterLike, allDoses: DoseLike[]) {
+export function caseInfo(e: EncounterLike, allDoses: DoseLike[], asOf = clinicDate()) {
   const given = linkedDoses(e, allDoses)
   if (e.rer === false) return { given, next: null as null, status: 'For RER', outcome: '' }
   if (e.died) return { given, next: null, status: 'Died', outcome: 'D' }
   if (!e.preExp && !e.booster && (e.category === 'I' || !e.pepEligible)) return { given, next: null, status: 'No PEP', outcome: 'N' }
-  const pending = protocolOf(e, allDoses).days.filter(([d]) => !given.some(g => g.day === d))
+  const idPep = !e.preExp && !e.booster && (e.regimen || 'ID') === 'ID'
+  const pending = protocolOf(e, allDoses).days.filter(([d]) => !(idPep && d === 'D28') && !given.some(g => g.day === d))
   if (!pending.length) return { given, next: null, status: 'Complete', outcome: 'C' }
   const [day] = pending[0]
   const due = scheduleDates(e, allDoses)[day].due
-  const lapsed = due < addDays(clinicDate(), -GRACE_DAYS)
+  const day0 = given.find(g => g.day === 'D0')?.date
+  const lapsed = idPep ? !!day0 && asOf > addDays(day0, 28) : due < addDays(asOf, -GRACE_DAYS)
   return { given, next: { day, due }, status: lapsed ? 'Incomplete' : 'Ongoing', outcome: lapsed ? 'Inc' : '' }
 }
 
@@ -181,7 +177,7 @@ export const visitPaid = (pays: { encounterId: string; status: string; amount: n
   pays.some(p => p.encounterId === eid && p.status === 'Paid' && Number(p.amount) > 0)
 
 export const DAY_LABEL: Record<string, string> = {
-  D0: 'Day 0', D2: 'Day 2', D3: 'Day 3', D7: 'Day 7', D14: 'Day 14', D21: 'Day 21/28', D14P: 'Day 14/28', D28: 'Day 21/28'
+  D0: 'Day 0', D3: 'Day 3', D7: 'Day 7', D14: 'Day 14', D21: 'Day 21/28', D28: 'Day 21/28'
 }
 
 export const blankHistory = { iddm: null, kidney: null, dialysis: null, cancer: null, allergy: null, steroids: null, insulin: null, others: '' }

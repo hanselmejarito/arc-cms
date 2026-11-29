@@ -1,0 +1,15 @@
+const fs=require('node:fs'),ts=require('typescript'),assert=require('node:assert/strict')
+const out={},js=ts.transpileModule(fs.readFileSync('src/workspaceBranch.js','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+new Function('exports',js)(out)
+const map=new Map(),storage={getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)},branches=[{name:'Guimba'},{name:'Talugtug'}],admin={id:'A',role:'Admin',allBranches:true},nurse={id:'N',role:'Nurse',allBranches:false,branchName:'Talugtug'}
+assert.equal(out.restoreWorkspaceBranch(admin,branches,storage),'All branches')
+out.saveWorkspaceBranch(admin,'Guimba',storage)
+assert.equal(out.restoreWorkspaceBranch(admin,branches,storage),'Guimba')
+assert.equal(out.restoreWorkspaceBranch({...admin,id:'B'},branches,storage),'All branches')
+assert.equal(out.restoreWorkspaceBranch(nurse,branches,storage),'Talugtug')
+out.saveWorkspaceBranch(nurse,'Guimba',storage)
+assert.equal(out.restoreWorkspaceBranch(nurse,branches,storage),'Talugtug')
+assert.equal(out.restoreWorkspaceBranch(admin,[{name:'Talugtug'}],storage),'All branches')
+out.clearWorkspaceBranch(admin,storage)
+assert.equal(out.restoreWorkspaceBranch(admin,branches,storage),'All branches')
+console.log('Workspace selection persistence, user isolation and branch access: PASS')

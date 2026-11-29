@@ -1,0 +1,13 @@
+const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict')
+function load(file,deps={}){const out={};new Function('require','exports','module',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(n=>n in deps?deps[n]:require(n),out,{exports:out});return out}
+const clinical=load('lib/clinical.ts'),side=load('src/doseSide.js'),inventory=load('lib/inventory.ts',{'./clinical.js':clinical,'./shiftClose.js':{}}),client=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./timeFormat':load('src/timeFormat.js')})
+const e={id:'E',date:'2026-11-28',branch:'Guimba',registry:'TEST',rer:true,booster:true,preExp:false,regimen:'ID',category:'III',pepEligible:true,brand:'Bioshoot',vaccine:'PVRV',animalStatus:'Alive'}
+const given=[{encounterId:'E',day:'D0',date:'2026-11-28',dose:side.FOUR_SITE_ID}]
+for(const engine of [clinical,client]){assert.equal(engine.caseInfo(e,given,'2026-11-28').status,'Complete');assert.equal(engine.caseInfo(e,[{...given[0],dose:side.TWO_SITE_ID}],'2026-11-28').status,'Ongoing');assert.equal(engine.protocolOf(e,given).days.length,1)}
+assert.equal(side.sideForDoseChange('',side.FOUR_SITE_ID,''),'L/R');assert.equal(side.validDoseSide(side.FOUR_SITE_ID,'L/R'),true);assert.equal(side.validDoseSide(side.FOUR_SITE_ID,'L'),false)
+assert.equal(inventory.doseUses(side.FOUR_SITE_ID,'PVRV'),4);assert.equal(inventory.doseUses(side.FOUR_SITE_ID,'PCEC'),4)
+let used=0
+const dose=load('lib/doses.ts',{'./auth.js':{servicingBranch:()=> 'Guimba'},'./clinical.js':clinical,'./ids.js':{nextId:async()=> 'MOV'},'./inventory.js':{doseUses:inventory.doseUses,applyConsume:async(_tx,_item,_branch,uses)=>{used+=uses;return {line:{batch:'B',shift:'MS'},vials:0}}},'./staffSignatures.js':{},'./nurseDuty.js':{},'../src/doseSide.js':side})
+const tx={dose:{create:async x=>x.data},encounter:{update:async()=>({})},movement:{create:async x=>x.data}}
+const input={day:'D0',date:'2026-11-28',time:'09:00',dose:side.FOUR_SITE_ID,side:'L/R',animalStatus:'Alive',vaccinator:'Synthetic',batch:'B'}
+;(async()=>{const saved=await dose.createDoseInTx(tx,e,input,'Synthetic',[]);assert.equal(used,4);assert.equal(saved.created.advised,'Series complete');await assert.rejects(()=>dose.createDoseInTx(tx,{...e,booster:false},input,'Synthetic',[]),/only|requires/i);await assert.rejects(()=>dose.createDoseInTx(tx,e,{...input,day:'D3'},'Synthetic',given),/only|requires/i);await assert.rejects(()=>dose.createDoseInTx(tx,e,{...input,side:'L'},'Synthetic',[]),/both sides/i);assert.equal(used,4);console.log('Four-site booster completion, both sides, stock uses and scope: PASS')})().catch(e=>{console.error(e);process.exitCode=1})

@@ -317,7 +317,7 @@ async function main() {
           const changed=await tx.attendance.findUniqueOrThrow({where:{id:tag+'-attendance'}})
           assert.equal(changed.branch,'Baloc');assert.equal(changed.nightBranch,'Guimba')
           assert.equal((await call(ops,'POST','/attendance/correct-branch',{},correction,nightUser)).statusCode,409)
-          assert.equal(await tx.auditLog.count({where:{userId:tag,record:today+' · Morning branch',newValue:{contains:'Test correction'}}}),1)
+          assert.equal(await tx.auditLog.count({where:{userId:tag,record:{startsWith:today+' · Morning branch'},newValue:{contains:'Test correction'}}}),1)
           await tx.attendance.update({where:{id:tag+'-attendance'},data:{nightClockIn:'00:00'}})
           assert.equal((await call(ops,'POST','/attendance/night/out',{}, {},limitedNurse)).statusCode,200)
         } finally { process.env.TEMPORARY_BRANCH_ENABLED='false' }
@@ -373,11 +373,11 @@ async function main() {
         // PrEP must become a paid Walk-in without changing membership or past treatment.
         await tx.patient.update({where:{id:tag},data:{philhealth:true}})
         const prepId=tag+'-prep'
-        await tx.encounter.create({data:{id:prepId,registry:prepId+'-registry',patientId:tag,branch:'Guimba',date:today,rer:false,billing:'PhilHealth',wound:{},history:{},tt:{},erig:{},progress:{}}})
+        await tx.encounter.create({data:{id:prepId,registry:prepId+'-registry',patientId:tag,branch:'Guimba',date:today,rer:false,consentSignature:'synthetic signed',billing:'PhilHealth',wound:{},history:{},tt:{},erig:{},progress:{}}})
         await tx.payment.create({data:{id:prepId+'-bill',encounterId:prepId,registry:prepId+'-registry',patient:'Synthetic',branch:'Guimba',date:today,service:'Anti-rabies vaccine',classification:'PhilHealth',amount:0,status:'Not billed',txn:prepId+'-txn'}})
         const prepPolicy=load(path.join('lib','billingPolicy.ts'),{})
         let rerPatch
-        const prepDeps={clinicalRouter:{patch:(_p,_g,h)=>{rerPatch=h}},requirePage:()=>()=>{},prisma:db,inScopeEncounter:()=>true,HIGH_RISK_SITES:realClinical.HIGH_RISK_SITES,boosterServiceForBrand:prepPolicy.boosterServiceForBrand,isBoosterVaccineLine:prepPolicy.isBoosterVaccineLine,PHILHEALTH_CATEGORY_III_PACKAGE:load(path.join('lib','philhealthPackage.ts'),{}).PHILHEALTH_CATEGORY_III_PACKAGE,blankErig:realClinical.blankErig,blankTt:realClinical.blankTt,servicingBranch:e=>e.branch,issueTxn:registryTools.issueTxn,nextPrefixedId:registryTools.nextPrefixedId,audit:async()=>{},encounterClient:x=>x,paymentClient:x=>x,inventoryClient:x=>x,movementClient:x=>x,clinicDate:()=>today,readSignature:()=>null}
+        const prepDeps={...load(path.join('lib','treatmentRecordLock.ts'),{}),PHILHEALTH_VERIFICATION_PENDING:'PhilHealth verification required',missingRequiredConsent:load(path.join('lib','consentPolicy.ts'),{}).missingRequiredConsent,clinicalRouter:{patch:(_p,_g,h)=>{rerPatch=h}},requirePage:()=>()=>{},prisma:db,inScopeEncounter:()=>true,HIGH_RISK_SITES:realClinical.HIGH_RISK_SITES,boosterServiceForBrand:prepPolicy.boosterServiceForBrand,isBoosterVaccineLine:prepPolicy.isBoosterVaccineLine,PHILHEALTH_CATEGORY_III_PACKAGE:load(path.join('lib','philhealthPackage.ts'),{}).PHILHEALTH_CATEGORY_III_PACKAGE,blankErig:realClinical.blankErig,blankTt:realClinical.blankTt,servicingBranch:e=>e.branch,issueTxn:registryTools.issueTxn,nextPrefixedId:registryTools.nextPrefixedId,audit:async()=>{},encounterClient:x=>x,paymentClient:x=>x,inventoryClient:x=>x,movementClient:x=>x,clinicDate:()=>today,readSignature:()=>null}
         const prepSource=source.slice(source.indexOf('function openBillLines('),source.indexOf('const realDate ='))
         const prepJs=ts.transpileModule(prepSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
         new Function(...Object.keys(prepDeps),prepJs)(...Object.values(prepDeps))
@@ -389,7 +389,7 @@ async function main() {
         const prepBill=await tx.payment.findMany({where:{encounterId:prepId}})
         assert.equal(prepBill.length,1);assert.equal(prepBill[0].classification,'Walk-in');assert.equal(prepBill[0].status,'Pending');assert.equal(prepBill[0].amount,750)
         const oldPrep=tag+'-old-prep'
-        await tx.encounter.create({data:{id:oldPrep,registry:oldPrep+'-registry',patientId:tag,branch:'Guimba',date:today,rer:true,preExp:true,billing:'PhilHealth',wound:{},history:{},tt:{},erig:{},progress:{}}})
+        await tx.encounter.create({data:{id:oldPrep,registry:oldPrep+'-registry',patientId:tag,branch:'Guimba',date:today,rer:true,consentSignature:'synthetic signed',preExp:true,billing:'PhilHealth',wound:{},history:{},tt:{},erig:{},progress:{}}})
         await tx.dose.create({data:{id:oldPrep+'-D0',encounterId:oldPrep,day:'D0',date:today,dose:'0.1 mL × 2 sites ID',vaccinator:'Synthetic Staff',branch:'Guimba'}})
         const oldPrepResult=router.createRes()
         await rerPatch({params:{id:oldPrep},user,userAgent:'synthetic',body:{preExp:true,rer:true}},oldPrepResult)
@@ -414,6 +414,8 @@ async function main() {
         assert.equal((await tx.dose.findUniqueOrThrow({where:{id:observationId+'-D7'}})).animalStatus,'Alive')
         assert.equal((await tx.encounter.findUniqueOrThrow({where:{id:observationId}})).day14Workflow,'legacy')
         assert.equal((await observationCall('POST',reviewPath,{clinician:'',reason:'Reviewed'})).statusCode,400)
+        assert.equal((await observationCall('POST',reviewPath,{clinician:'Synthetic Clinician',reason:'Reviewed'})).statusCode,409) // Completed ID cases do not need legacy review.
+        await tx.dose.delete({where:{id:observationId+'-D7'}}) // Exercise the unresolved legacy case separately.
         assert.equal((await observationCall('POST',reviewPath,{clinician:'Synthetic Clinician',reason:'Reviewed'})).statusCode,200)
         assert.equal((await tx.encounter.findUniqueOrThrow({where:{id:observationId}})).day14Workflow,'optional')
         assert.equal((await observationCall('POST',reviewPath,{clinician:'Synthetic Clinician',reason:'Reviewed'})).statusCode,409)
@@ -434,7 +436,7 @@ async function main() {
         await assert.rejects(()=>staffResolver(tx,managedDoctor.body.id,'Doctor','Synthetic Doctor','Guimba',changedDoctor.body.updatedAt))
         console.log('Saved doctor signature snapshot, audit identity and revocation: PASS')
         const autoId=tag+'-auto-day0'
-        const autoEnc=await tx.encounter.create({data:{id:autoId,registry:tag+'-auto-registry',patientId:tag,branch:'Guimba',date:today,rer:true,billing:'Walk-in',category:'III',pepEligible:true,regimen:'IM',vaccine:'PVRV',brand:'Bioshoot',wound:{},history:{},tt:{},erig:{},progress:{}}})
+        const autoEnc=await tx.encounter.create({data:{id:autoId,registry:tag+'-auto-registry',patientId:tag,branch:'Guimba',date:today,rer:true,billing:'Walk-in',category:'III',pepEligible:true,animalStatus:'Alive',regimen:'IM',vaccine:'PVRV',brand:'Bioshoot',wound:{},history:{},tt:{},erig:{},progress:{}}})
         const autoDeps={'./auth.js':{servicingBranch:e=>e.branch},'./clinical.js':realClinical,'./ids.js':{nextId:async()=>tag+'-auto-movement'},'./inventory.js':{applyConsume:async()=>({line:{batch:'synthetic',shift:'MS'},vials:1}),doseUses:()=>1},'./staffSignatures.js':staffTools,'./nurseDuty.js':nurseDuty}
         const autoDoses=load(path.join('lib','doses.ts'),autoDeps)
         const autoResult=await autoDoses.tryAutoDay0(tx,autoEnc,[{encounterId:autoId,status:'Paid',amount:750}],'Synthetic Staff','Synthetic Staff',savedSignerId,tag,managedNurse.body.updatedAt)
@@ -456,13 +458,13 @@ async function main() {
         console.log('PhilHealth package snapshot, zero patient charge and existing bill preservation: PASS')
         let phPaymentNo=0, phRowNo=0
         const followupTools=load(path.join('lib','followupCharge.ts'),{'./billingPolicy.js':prepPolicy,'./philhealthPackage.js':phPolicy,'./registry.js':registryTools})
-        const phDeps={SERVICE_PRICES:{'Tetanus Toxoid':300,'ERIG (serum)':2600},z:require('zod').z,clinicalRouter:{post:(p,_g,h)=>{phHandlers[p]=h}},requirePage:()=>()=>{},prisma:db,inScopeEncounter:()=>true,servicingBranch:e=>e.branch,NURSE_ROLE:'Nurse',caseInfo:realClinical.caseInfo,protocolOf:realClinical.protocolOf,isPhilhealthCashFollowUp:phPolicy.isPhilhealthCashFollowUp,boosterServiceForBrand:prepPolicy.boosterServiceForBrand,isBoosterVaccineLine:prepPolicy.isBoosterVaccineLine,ensureFollowupCharge:followupTools.ensureFollowupCharge,clinicDate:()=>today,clinicTime:()=> '12:00',issueTxn:async()=>tag+'-ph-txn-'+(++phPaymentNo),nextPrefixedId:async()=>tag+'-ph-pay-'+(++phRowNo),audit:async()=>{},paymentClient:x=>x,doseClient:x=>x,inventoryClient:x=>x,movementClient:x=>x,visitNeedsPay:realClinical.visitNeedsPay,visitPaid:realClinical.visitPaid,readSignature:()=>null,resolveStaffSignature:staffResolver,auditSavedSignatureUse:staffTools.auditSavedSignatureUse,createDoseInTx:async(tx,enc,input)=>({created:await tx.dose.create({data:{id:enc.id+'-'+input.day,encounterId:enc.id,day:input.day,date:input.date,dose:input.dose,vaccinator:input.vaccinator,branch:'Guimba',signature:input.signature||null,signatureMethod:input.signatureMethod||null,recordedBy:input.recordedBy||null}}),consumed:{line:{}},movement:{}})}
+        const phDeps={...load(path.join('src','doseSide.js'),{}),SERVICE_PRICES:{'Tetanus Toxoid':300,'ERIG (serum)':2600},z:require('zod').z,clinicalRouter:{post:(p,_g,h)=>{phHandlers[p]=h},get:()=>{},patch:()=>{},delete:()=>{}},requirePage:()=>()=>{},prisma:db,inScopeEncounter:()=>true,servicingBranch:e=>e.branch,NURSE_ROLE:'Nurse',caseInfo:realClinical.caseInfo,protocolOf:realClinical.protocolOf,isPhilhealthCashFollowUp:phPolicy.isPhilhealthCashFollowUp,boosterServiceForBrand:prepPolicy.boosterServiceForBrand,isBoosterVaccineLine:prepPolicy.isBoosterVaccineLine,ensureFollowupCharge:followupTools.ensureFollowupCharge,clinicDate:()=>today,clinicTime:()=> '12:00',issueTxn:async()=>tag+'-ph-txn-'+(++phPaymentNo),nextPrefixedId:async()=>tag+'-ph-pay-'+(++phRowNo),audit:async()=>{},paymentClient:x=>x,doseClient:x=>x,inventoryClient:x=>x,movementClient:x=>x,visitNeedsPay:realClinical.visitNeedsPay,visitPaid:realClinical.visitPaid,readSignature:()=>null,resolveStaffSignature:staffResolver,auditSavedSignatureUse:staffTools.auditSavedSignatureUse,createDoseInTx:async(tx,enc,input)=>({created:await tx.dose.create({data:{id:enc.id+'-'+input.day,encounterId:enc.id,day:input.day,date:input.date,dose:input.dose,vaccinator:input.vaccinator,branch:'Guimba',signature:input.signature||null,signatureMethod:input.signatureMethod||null,recordedBy:input.recordedBy||null}}),consumed:{line:{}},movement:{}})}
         const phJs=ts.transpileModule(phSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
         phDeps.resolveVaccinator=async(db,branch,name)=>db.employee.findFirst({where:{name,branch,role:'Nurse',status:'Active'}})
         new Function(...Object.keys(phDeps),phJs)(...Object.values(phDeps))
         async function phCall(path,body,id=phId,actor=user){const r=router.createRes();await phHandlers[path]({params:{id},user:actor,userAgent:'synthetic',body},r);return r}
         const doseBody=day=>({day,date:today,time:'09:00',dose:'1 vial IM',side:'L',animalStatus:'Alive',vaccinator:'Synthetic Staff'})
-        const prepDose={...doseBody('D0'),dose:'0.1 mL × 2 sites ID',animalStatus:''}
+        const prepDose={...doseBody('D0'),dose:'0.1 mL × 2 sites ID',side:'L/R',animalStatus:''}
         assert.equal((await phCall('/encounters/:id/doses',prepDose,prepId)).statusCode,200)
         await tx.payment.updateMany({where:{encounterId:prepId,status:'Pending'},data:{status:'Paid'}})
         assert.equal((await phCall('/encounters/:id/doses',{...prepDose,day:'D7'},prepId)).statusCode,200)
@@ -494,31 +496,22 @@ async function main() {
         assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D7',priceCentavos:75000,extras:[{service:'Tetanus Toxoid',priceCentavos:30000}]},extrasId)).statusCode,409)
         console.log('Follow-up extra services, shared transaction and duplicate prevention: PASS')
 
-        await tx.payment.create({data:{id:tag+'-legacy-arv',encounterId:phId,registry:tag+'-ph-registry',patient:'Synthetic',branch:'Guimba',date:today,service:'Anti-rabies vaccine',classification:'Walk-in',amount:750,status:'Paid',txn:tag+'-legacy-txn'}})
-        assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D14',priceCentavos:75000})).statusCode,409)
-        await tx.payment.delete({where:{id:tag+'-legacy-arv'}})
-        assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D14',priceCentavos:75000})).statusCode,200)
-        assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D14',priceCentavos:75000})).statusCode,409)
-        const signedDose=await phCall('/encounters/:id/doses',{...doseBody('D14'),savedSignatureId:savedSignerId,savedSignatureVersion:managedNurse.body.updatedAt})
-        assert.equal(signedDose.statusCode,200);assert.equal(signedDose.body.signature,savedImage);assert.equal(signedDose.body.recordedBy,tag)
-        const given28=await phCall('/encounters/:id/doses',doseBody('D28'))
-        assert.equal(given28.statusCode,200);assert.equal(given28.body.followUpPayment.status,'Pending')
-        assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D28',priceCentavos:80000})).statusCode,400)
-        assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D28',priceCentavos:80000,reason:'approved price'})).statusCode,200)
-        assert.equal((await phCall('/encounters/:id/doses',doseBody('D28'))).statusCode,409)
-        assert.equal(await tx.payment.count({where:{encounterId:phId,followUpDay:{not:null},status:'Paid'}}),2)
-        for(const suffix of ['optional-d14','optional-skip']) {
-          const id=tag+'-'+suffix
-          await tx.encounter.create({data:{id,registry:id+'-registry',patientId:tag,branch:'Guimba',date:today,biteDate:today,rer:true,billing:'PhilHealth',category:'III',pepEligible:true,regimen:'ID',day14Workflow:'optional',vaccine:'PVRV',brand:'Bioshoot',wound:{},history:{},tt:{},erig:{},progress:{}}})
-          for(const day of ['D0','D3','D7']) await tx.dose.create({data:{id:id+'-'+day,encounterId:id,day,date:today,dose:'0.1 mL × 2 sites ID',animalStatus:'Alive',vaccinator:'Synthetic Staff',branch:'Guimba'}})
-          const day=suffix==='optional-d14'?'D14':'D28'
-          const first=await phCall('/encounters/:id/doses',{...doseBody(day),animalStatus:''},id)
-          assert.equal(first.statusCode,200);assert.equal(first.body.followUpPayment.status,'Pending')
-          assert.equal((await phCall('/encounters/:id/followup-payment',{day,priceCentavos:75000},id)).statusCode,200)
-          assert.equal((await phCall('/encounters/:id/doses',doseBody(day),id)).statusCode,409)
-          assert.equal(await tx.dose.count({where:{encounterId:id,day:'D14'}}),day==='D14'?1:0)
-        }
-        console.log('Optional Day 14 and direct Day 21/28 payment and recording: PASS')
+        // PhilHealth follow-ups do not create a Walk-in charge.
+        assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D14',priceCentavos:75000},phId)).statusCode,400)
+        const phDose=await phCall('/encounters/:id/doses',{...doseBody('D14'),savedSignatureId:savedSignerId,savedSignatureVersion:managedNurse.body.updatedAt},phId)
+        assert.equal(phDose.statusCode,200);assert.equal(phDose.body.signature,savedImage);assert.equal(phDose.body.recordedBy,tag);assert.equal(phDose.body.followUpPayment,undefined)
+        assert.equal(await tx.payment.count({where:{encounterId:phId,followUpDay:{not:null}}}),0)
+        // Optional Day 28 can be recorded and billed for Walk-in after a completed ID series.
+        const optionalId=tag+'-optional-walkin'
+        await tx.encounter.create({data:{id:optionalId,registry:optionalId+'-registry',patientId:tag,branch:'Guimba',date:today,biteDate:today,rer:true,billing:'Walk-in',category:'III',pepEligible:true,regimen:'ID',day14Workflow:'optional',vaccine:'PVRV',brand:'Bioshoot',wound:{},history:{},tt:{},erig:{},progress:{}}})
+        for(const day of ['D0','D3','D7']) await tx.dose.create({data:{id:optionalId+'-'+day,encounterId:optionalId,day,date:today,dose:'0.1 mL × 2 sites ID',animalStatus:'Alive',vaccinator:'Synthetic Staff',branch:'Guimba'}})
+        const invalidIdDay14=await phCall('/encounters/:id/doses',doseBody('D14'),optionalId)
+        assert.notEqual(invalidIdDay14.statusCode,200)
+        const optionalDose=await phCall('/encounters/:id/doses',doseBody('D28'),optionalId)
+        assert.equal(optionalDose.statusCode,200);assert.equal(optionalDose.body.followUpPayment.status,'Pending')
+        assert.equal((await phCall('/encounters/:id/followup-payment',{day:'D28',priceCentavos:75000},optionalId)).statusCode,200)
+        assert.equal((await phCall('/encounters/:id/doses',doseBody('D28'),optionalId)).statusCode,409)
+        console.log('PhilHealth no cash charge and optional ID Day 28 Walk-in billing: PASS')
         for(const resolution of ['unpaid','paid']) {
           const id=tag+'-legacy-'+resolution, oldId=id+'-old-payment'
           await tx.encounter.create({data:{id,registry:id+'-registry',patientId:tag,branch:'Guimba',date:today,rer:true,billing:'Walk-in',category:'II',pepEligible:true,regimen:'ID',vaccine:'PVRV',brand:'Bioshoot',wound:{},history:{},tt:{},erig:{},progress:{}}})
@@ -564,11 +557,10 @@ async function main() {
         assert.equal((await tx.staffSignature.findFirst({where:{employeeId:newNurseId}})).name,'Synthetic Self Nurse')
         console.log('Nurse self-service ownership, audit, version, revocation and record snapshot: PASS')
         console.log('Saved nurse signature snapshot survives later replacement: PASS')
-        console.log('PhilHealth follow-up: separate cash payment for each dose, duplicate and editable-price checks: PASS')
         const routeSource=source.slice(source.indexOf('const SERVICE_PRICES:'),source.indexOf("clinicalRouter.post('/referrals'"))
         let rerHandler
         const policy=load(path.join('lib','billingPolicy.ts'),{})
-        const injected={z:require('zod').z,clinicalRouter:{post:(_p,_g,h)=>{rerHandler=h}},requirePage:()=>()=>{},prisma:db,servicingBranch:e=>e.branch,boosterServiceForBrand:policy.boosterServiceForBrand,isBoosterVaccineLine:policy.isBoosterVaccineLine,addsOtherOnlyServices:policy.addsOtherOnlyServices,clinicDate:()=>today,issueTxn:async()=>tag+'-txn2',nextPrefixedId:async()=>tag+'-new',audit:async()=>{},autoDay0Extras:async()=>({}),paymentClient:x=>x,blankErig:{}}
+        const injected={caseInfo:realClinical.caseInfo,PHILHEALTH_VERIFICATION_PENDING:'PhilHealth verification required',z:require('zod').z,clinicalRouter:{post:(_p,_g,h)=>{rerHandler=h}},requirePage:()=>()=>{},prisma:db,servicingBranch:e=>e.branch,boosterServiceForBrand:policy.boosterServiceForBrand,isBoosterVaccineLine:policy.isBoosterVaccineLine,addsOtherOnlyServices:policy.addsOtherOnlyServices,clinicDate:()=>today,issueTxn:async()=>tag+'-txn2',nextPrefixedId:async()=>tag+'-new',audit:async()=>{},autoDay0Extras:async()=>({}),paymentClient:x=>x,blankErig:{}}
         const rerJs=ts.transpileModule(routeSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
         new Function(...Object.keys(injected),rerJs)(...Object.values(injected))
         const items=[['a','Anti-rabies vaccine',75000],['b','ERIG (serum)',260000],['c','Tetanus Toxoid',30000]].map(([id,service,price])=>({service,qty:1,unitPriceCentavos:price,pendingPaymentId:tag+id,expectedAmountCentavos:price}))
@@ -583,7 +575,7 @@ async function main() {
         await tx.dose.create({data:{id:tag+'-dose',encounterId:tag+'-rer',day:'D0',date:today,dose:'1 vial IM',vaccinator:'Synthetic Nurse',branch:'Guimba'}})
         const signatureSource=source.slice(source.indexOf("clinicalRouter.post('/encounters/:id/doses/:day/signature'"),source.indexOf("clinicalRouter.patch('/encounters/:id/doses/:day'"))
         let signHandler
-        const signDeps={clinicalRouter:{post:(_p,_g,h)=>{signHandler=h}},requireAny:()=>()=>{},prisma:db,z:require('zod').z,readSignature:load(path.join('lib','signatureInput.ts'),{}).readSignature,clinicDate:()=>today,doseClient:x=>x}
+        const signDeps={caseInfo:realClinical.caseInfo,inScopeEncounter:()=>true,clinicalRouter:{post:(_p,_g,h)=>{signHandler=h}},requireAny:()=>()=>{},prisma:db,z:require('zod').z,readSignature:load(path.join('lib','signatureInput.ts'),{}).readSignature,clinicDate:()=>today,doseClient:x=>x}
         const signJs=ts.transpileModule(signatureSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
         new Function(...Object.keys(signDeps),signJs)(...Object.values(signDeps))
         const png=Buffer.alloc(33);Buffer.from([137,80,78,71,13,10,26,10]).copy(png);png.write('IHDR',12);png.writeUInt32BE(1,16);png.writeUInt32BE(1,20)

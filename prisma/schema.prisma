@@ -151,6 +151,7 @@ model Encounter {
   stopAfter                  Int?
   animalStatus               String          @default("")
   day14Workflow              String          @default("legacy")
+  day0BillingMode            String          @default("legacy")
   progress                   Json
   doctor                     String          @default("")
   doctorSignature            String?
@@ -176,6 +177,7 @@ model Encounter {
   createdAt                  DateTime        @default(now())
   updatedAt                  DateTime        @updatedAt
   doses                      Dose[]
+  externalDosePlans          ExternalDosePlan[]
   notes                      ProgressNote[]
   payments                   Payment[]
   referrals                  Referral[]
@@ -194,6 +196,18 @@ model AnimalObservation {
   branch String
   createdAt DateTime @default(now())
   @@index([encounterId, reportedDate])
+}
+
+model ExternalDosePlan {
+  encounterId String
+  encounter Encounter @relation(fields: [encounterId], references: [id], onDelete: Cascade)
+  day String
+  date String
+  facility String
+  remarks String @default("")
+  recordedBy String
+  createdAt DateTime @default(now())
+  @@id([encounterId, day])
 }
 
 model Dose {
@@ -215,6 +229,9 @@ model Dose {
   signatureMethod String?
   signedAt DateTime?
   recordedBy String?
+  externalFacility String @default("")
+  externalSource String @default("")
+  externalRemarks String @default("")
   branch       String
   createdAt    DateTime  @default(now())
   @@unique([encounterId, day])

@@ -17,7 +17,7 @@ import { currentPayrollPeriod, nextPayrollPeriod, payrollEligibleForPeriod } fro
 import { ADJUST_REASONS, ITEM_NAMES, itemMeta } from '../inventory.js'
 import {
   attendanceClient, attendanceCorrectionClient, branchClient, contributionOverrideClient, employeeClient, financeClient, inventoryClient, overtimeRequestClient, payrollInputClient,
-  ledgerClient, movementClient, receivedClient, refundClient, userClient
+  ledgerClient, movementClient, receivedClient, refundClient, userClient, doseClient
 } from '../map.js'
 
 export const opsRouter = new ApiRouter()
@@ -165,6 +165,52 @@ opsRouter.get('/ops', requirePage('dashboard'), async (req, res) => {
 })
 
 opsRouter.get('/clock', requireAuth, (_req, res) => res.json({ serverTime: new Date().toISOString() }))
+
+const batchCorrectionSchema = z.object({ expectedBatch: z.string().trim().min(1).max(100), batch: z.string().trim().min(1).max(100), reason: z.string().trim().min(1).max(500) }).strict()
+opsRouter.patch('/inventory/batches/:id', requirePage('stock'), async (req, res) => {
+  if (!['Admin','Superadmin','Nurse'].includes(req.user!.role)) return deny(res, 'Only a Nurse, Admin or Superadmin may correct a batch number.', 403)
+  const parsed = batchCorrectionSchema.safeParse(req.body)
+  if (!parsed.success) return deny(res, 'Enter the batch number and reason for correction.', 400)
+  const { expectedBatch, batch, reason } = parsed.data
+  if (batch === expectedBatch) return deny(res, 'Enter a different batch number.', 400)
+  try {
+    const result = await prisma.$transaction(async tx => {
+      const locked = await tx.$queryRaw<Array<{id:string}>>`SELECT "id" FROM "InventoryLine" WHERE "id"=${req.params.id} FOR UPDATE`
+      if (!locked.length) throw new Error('Batch not found.')
+      const line = await tx.inventoryLine.findUniqueOrThrow({ where:{id:req.params.id} })
+      if (!scopeBranch(req.user!,line.branch)) throw new Error('This is not your branch.')
+      if (line.batch !== expectedBatch) throw new Error('Batch changed. Reload and try again.')
+      const duplicate = await tx.inventoryLine.findFirst({ where:{ branch:line.branch, item:line.item, batch:{equals:batch,mode:'insensitive'}, id:{not:line.id} } })
+      const ambiguous = await tx.inventoryLine.count({ where:{ branch:line.branch,item:line.item,batch:line.batch } })
+      if (duplicate || ambiguous !== 1) throw new Error('Another stock line has the same batch number. Review the stock records before correcting it.')
+      const targetHistory = batch.toLowerCase()===line.batch.toLowerCase()?[]:await Promise.all([tx.receivedRow.count({where:{branch:line.branch,item:line.item,batch:{equals:batch,mode:'insensitive'}}}),tx.movement.count({where:{branch:line.branch,item:line.item,batch:{equals:batch,mode:'insensitive'}}}),tx.dose.count({where:{branch:line.branch,brand:line.item,batch:{equals:batch,mode:'insensitive'},externalFacility:''}}),tx.otherTreatment.count({where:{branch:line.branch,product:line.item,batch:{equals:batch,mode:'insensitive'}}})])
+      if(targetHistory.some(Boolean))throw new Error('Another stock history already uses that batch number. Review it before correcting this batch.')
+      const transfers = await tx.movement.count({ where:{ branch:line.branch,item:line.item,batch:line.batch,OR:[{type:'Transfer in'},{type:'Adjustment · Transfer to other branch'}] } })
+      if (transfers) throw new Error('This batch has branch transfers. Review the affected branches before correcting the batch number.')
+      const old = line.batch, scope={branch:line.branch,item:line.item,batch:old}
+      const oldOther = await tx.otherTreatment.count({where:{branch:line.branch,product:line.item,batch:old,stockLineId:null}})
+      if(oldOther) throw new Error('Some treatment records have no linked stock line. Review them before correcting this batch.')
+      const inventory = await tx.inventoryLine.update({where:{id:line.id},data:{batch}})
+      const ledgerResult = await tx.ledgerRow.updateMany({where:{stockId:line.id,batch:old},data:{batch}})
+      const receivedResult = await tx.receivedRow.updateMany({where:scope,data:{batch}})
+      const movementResult = await tx.movement.updateMany({where:scope,data:{batch}})
+      const doseResult = await tx.dose.updateMany({where:{branch:line.branch,brand:line.item,batch:old,externalFacility:''},data:{batch}})
+      const otherResult = await tx.otherTreatment.updateMany({where:{stockLineId:line.id,batch:old},data:{batch}})
+      await tx.auditLog.create({data:{userId:req.user!.id,userName:req.user!.name+' ('+req.user!.role+')',module:'Inventory',action:'Batch number corrected',record:line.id,branch:line.branch,oldValue:JSON.stringify({item:line.item,batch:old}),newValue:JSON.stringify({item:line.item,batch,reason,records:{ledger:ledgerResult.count,received:receivedResult.count,movements:movementResult.count,doses:doseResult.count,otherTreatments:otherResult.count}}),time:clinicDate()+' · '+clinicTime(),device:req.userAgent}})
+      const [ledger,received,movements,doses] = await Promise.all([
+        tx.ledgerRow.findMany({where:{stockId:line.id}}),tx.receivedRow.findMany({where:{...scope,batch}}),tx.movement.findMany({where:{...scope,batch}}),tx.dose.findMany({where:{branch:line.branch,brand:line.item,batch,externalFacility:''}})
+      ])
+      return {inventory:inventoryClient(inventory),ledger:ledger.map(ledgerClient),received:received.map(receivedClient),movements:movements.map(movementClient),doses:doses.map(doseClient)}
+    },{isolationLevel:'Serializable'})
+    return res.json(result)
+  } catch(error) {
+    const message=error instanceof Error?error.message:'Unable to correct batch number.'
+    if(error && typeof error==='object' && 'code' in error && error.code==='P2034')return deny(res,'Stock changed while correcting the batch. Reload and try again.',409)
+    if(message==='This is not your branch.') return deny(res,message,403)
+    if(/^(Batch|Another stock|This batch|Some treatment)/.test(message))return deny(res,message,409)
+    throw error
+  }
+})
 
 const stockInSchema = z.object({
   item: z.enum(ITEM_NAMES as unknown as [string, ...string[]]),
@@ -807,9 +853,9 @@ opsRouter.post('/employees', requirePage('employees'), async (req, res) => {
     return deny(res, form.branch + ' is not configured for night duty', 400)
   }
   const { email: loginEmail, password, ...empFields } = form
-  const email = loginEmail.trim().toLowerCase()
-  const exists = await prisma.user.findFirst({ where: { email } })
-  if (exists) return deny(res, 'Email is already in use', 409)
+  const email = loginEmail.trim().toUpperCase()
+  const exists = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })
+  if (exists) return deny(res, 'Username or email is already in use', 409)
   const all = ALL_BRANCH_ROLES.includes(form.role)
   const branchName = all ? null : form.branch
   const empId = await nextId(prisma.employee, 'EMP-', 3)
@@ -849,9 +895,9 @@ opsRouter.post('/users', requirePage('users'), async (req, res) => {
   const parsed = userSchema.safeParse(req.body)
   if (!parsed.success) return deny(res, parsed.error.issues[0]?.message || 'Name and email are required', 400)
   const form = parsed.data
-  const email = form.email.trim().toLowerCase()
-  const exists = await prisma.user.findFirst({ where: { email } })
-  if (exists) return deny(res, 'Email is already in use', 409)
+  const email = form.email.trim().toUpperCase()
+  const exists = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })
+  if (exists) return deny(res, 'Username or email is already in use', 409)
   const all = ALL_BRANCH_ROLES.includes(form.role)
   const branchName = all || form.branch === 'All branches' ? null : form.branch
   if (!all) {
@@ -915,11 +961,11 @@ opsRouter.patch('/employees/:id', requirePage('employees'), async (req, res) => 
   if (form.shift === 'Night Shift' && !await branchNightAt(prisma,branchRow,clinicDate())) {
     return deny(res, form.branch + ' is not configured for night duty', 400)
   }
-  const email = form.email.trim().toLowerCase()
+  const email = form.email.trim().toUpperCase()
   const primary = existing.users.find(u => u.role === existing.role) || existing.users[0]
   if (primary && email !== primary.email) {
-    const taken = await prisma.user.findFirst({ where: { email, id: { not: primary.id } } })
-    if (taken) return deny(res, 'Email is already in use', 409)
+    const taken = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' }, id: { not: primary.id } } })
+    if (taken) return deny(res, 'Username or email is already in use', 409)
   }
   const password = typeof form.password === 'string' ? form.password.trim() : ''
   const updated = await prisma.$transaction(async tx => {
@@ -1040,10 +1086,10 @@ opsRouter.patch('/users/:id', requirePage('users'), async (req, res) => {
   const parsed = userPatchSchema.safeParse(req.body)
   if (!parsed.success) return deny(res, parsed.error.issues[0]?.message || 'Invalid user update', 400)
   const form = parsed.data
-  const email = form.email.trim().toLowerCase()
+  const email = form.email.trim().toUpperCase()
   if (email !== existing.email) {
-    const taken = await prisma.user.findFirst({ where: { email } })
-    if (taken) return deny(res, 'Email is already in use', 409)
+    const taken = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' }, id: { not: existing.id } } })
+    if (taken) return deny(res, 'Username or email is already in use', 409)
   }
   const leavingSuper = existing.role === 'Superadmin' && existing.status === 'Active' && (form.role !== 'Superadmin' || form.status === 'Inactive')
   if (leavingSuper && (await lastActiveSuperadmin(existing.id)) < 1) {

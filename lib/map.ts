@@ -93,6 +93,7 @@ export function encounterClient(e: Encounter) {
     stopAfter: e.stopAfter,
     animalStatus: e.animalStatus,
     day14Workflow: e.day14Workflow,
+    day0BillingMode: e.day0BillingMode,
     progress: e.progress,
     doctor: e.doctor,
     doctorSignature: e.doctorSignature,
@@ -132,6 +133,10 @@ export function doseClient(d: Dose) {
     vaccinator: d.vaccinator,
     signature: d.signature,
     signatureMethod: d.signatureMethod,
+    externalFacility: d.externalFacility,
+    externalSource: d.externalSource,
+    externalRemarks: d.externalRemarks,
+    recordedBy: d.recordedBy,
     branch: d.branch
   }
 }

@@ -19,6 +19,7 @@ export const ITEM_NAMES = ITEM_MASTER.map(m => m.item)
 export const ADJUST_REASONS = ['Damaged', 'Expired', 'Missing', 'Correction', 'Transfer to other branch', 'Other'] as const
 export const DOSE_USES: [string, number][] = [
   ['0.1 mL × 2 sites ID', 2],
+  ['0.1 mL × 4 sites ID', 4],
   ['1 vial IM', 5],
   ['0.1 mL × 1 site ID', 1]
 ]

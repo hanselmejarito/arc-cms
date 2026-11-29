@@ -12,7 +12,7 @@ const markerValues = Array.from({length:40},(_,i)=>'VALUE'+i)
 const totalValues = Array.from({length:40},(_,i)=>'TOTAL'+i)
 const html = renderToStaticMarkup(React.createElement(loaded.default,{rows:[{name:'Synthetic Municipality'}],totals:totalValues,region:'Test region',period:'Test period',branch:'Test branch',valuesFor:()=>markerValues}))
 assert.equal((html.match(/Part [1-2] of 2/g)||[]).length,2)
-assert.equal((html.match(/SYNTHETIC MUNICIPALITY/g)||[]).length,2)
+assert.equal((html.match(/SYNTHETIC MUNICIPALITY/g)||[]).length,1) // Location is shown only on part 1.
 for(const group of ['Animal Bite Cases','Post-Exposure Prophylaxis (PEP)','Biting Animals','PEP Completed','PEP Coverage','Human Rabies Cases']) assert.ok(html.includes(group),group)
 for(const value of [...markerValues,...totalValues]) assert.equal((html.match(new RegExp('>'+value+'<','g'))||[]).length,1,value)
 assert.equal((html.match(/bagong-pilipinas\.png/g)||[]).length,2)
