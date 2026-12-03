@@ -550,7 +550,7 @@ async function syncRecordedRerBill(tx: Prisma.TransactionClient, enc: Encounter,
   const sourceTt = (source?.tt || {}) as { given?: boolean }
   const sourceErig = (source?.erig || {}) as { date?: string; brand?: string }
   // Legacy admission placeholders are not treatment or payment transactions.
-  if ((enc.booster || enc.preExp) && !localDay0) {
+  if (enc.billing === 'Walk-in' && !localDay0) {
     const placeholders = rows.filter(p => isBoosterVaccineLine(p.service) && Number(p.amount) === 0 && !Number(p.claimValueCentavos || 0) && ['Pending', 'Not billed'].includes(p.status) && (!p.followUpDay || p.followUpDay === 'D0'))
     if (placeholders.length) {
       await tx.payment.deleteMany({ where: { id: { in: placeholders.map(p => p.id) }, amount: 0, status: { in: ['Pending', 'Not billed'] } } })
@@ -570,11 +570,11 @@ async function syncRecordedRerBill(tx: Prisma.TransactionClient, enc: Encounter,
   let txn = remaining.find(p => p.status === 'Pending' && (!p.followUpDay || p.followUpDay === 'D0') && p.txn)?.txn || ''
   const vaccineRows = remaining.filter(p => (!p.followUpDay || p.followUpDay === 'D0') && isBoosterVaccineLine(p.service))
   const vaccineSpec = specs.find(spec => spec.vaccine)
-  if (repairNewBoosterDose && (enc.booster || enc.preExp) && localDay0 && vaccineSpec && vaccineRows.length === 1) {
+  if (repairNewBoosterDose && enc.billing === 'Walk-in' && localDay0 && vaccineSpec && vaccineRows.length === 1) {
     const old = vaccineRows[0]
     if (old.status === 'Not billed' && old.classification === 'PhilHealth' && Number(old.amount) === 0 && !Number(old.claimValueCentavos || 0)) {
       if (!txn) txn = await issueTxn(tx, enc.branch, clinicDate())
-      const changed = await tx.payment.updateMany({ where: { id: old.id, status: 'Not billed', classification: 'PhilHealth', amount: 0 }, data: { service: vaccineSpec.service, classification: 'Walk-in', amount: vaccineSpec.price, unitPriceCentavos: vaccineSpec.price * 100, quantity: 1, claimValueCentavos: null, method: '—', reference: '—', status: 'Pending', remarks: (enc.preExp ? 'PrEP' : 'Booster') + ' Day 0 · not yet paid', txn, followUpDay: 'D0' } })
+      const changed = await tx.payment.updateMany({ where: { id: old.id, status: 'Not billed', classification: 'PhilHealth', amount: 0 }, data: { service: vaccineSpec.service, classification: 'Walk-in', amount: vaccineSpec.price, unitPriceCentavos: vaccineSpec.price * 100, quantity: 1, claimValueCentavos: null, method: '—', reference: '—', status: 'Pending', remarks: 'Day 0 · not yet paid', txn, followUpDay: 'D0' } })
       if (!changed.count) throw new Error('The booster bill changed. Reload and try again.')
       const corrected = await tx.payment.findUniqueOrThrow({ where: { id: old.id } })
       remaining[remaining.findIndex(p => p.id === old.id)] = corrected
@@ -670,14 +670,10 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   const nextPreExp = typeof body.preExp === 'boolean' ? body.preExp : existing.preExp
   if (day0Input?.given && day0Input.dose === FOUR_SITE_ID && (!nextBooster || nextPreExp || (body.regimen || existing.regimen) !== 'ID')) return res.status(400).json({ error: 'The 4-site ID dose is available only for booster Day 0.' })
   if (day0Input?.given && !nextPreExp && !['Alive', 'Lost/Stray', 'Dead'].includes(String(day0Input.animalStatus || ''))) return res.status(400).json({ error: 'Select the status of the biting animal for Day 0.' })
-  if ((nextPreExp !== existing.preExp && existing.rer) || (nextPreExp && existing.billing !== 'Walk-in')) {
-    const linked = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
-    const [paid, dose] = await Promise.all([
-      prisma.payment.findFirst({ where: { encounterId: { in: linked }, status: 'Paid' }, select: { id: true } }),
-      prisma.dose.findFirst({ where: { encounterId: { in: linked } }, select: { id: true } })
-    ])
-    if (paid || dose) return res.status(409).json({ error: 'Existing payment or dose requires Admin review before changing PrEP billing.' })
-  }
+  const classificationChanged = !!existing.rer && (nextPreExp !== existing.preExp || nextBooster !== existing.booster || (!nextPreExp && nextCategory !== existing.category))
+  const typeChanged = nextPreExp !== existing.preExp || nextBooster !== existing.booster
+  const classificationReason = typeof body.classificationCorrectionReason === 'string' ? body.classificationCorrectionReason.trim() : ''
+  if (classificationReason.length > 500) return res.status(400).json({ error: 'Correction reason must be 500 characters or fewer.' })
   if (body.category === 'III' && !body.booster && !body.preExp && !existing.booster) body.rig = body.rig || 'ERIG'
   const becomingBooster = body.booster === true
   const becomingPreExp = nextPreExp && !existing.preExp
@@ -728,6 +724,15 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     body.pepEligible = false
   } else if ((body.category === 'II' || body.category === 'III') && body.pepEligible == null) {
     body.pepEligible = true
+  }
+  // Preserve previously recorded exposure and treatment details when correcting
+  // the treatment type; they are hidden in the PrEP form, not erased.
+  if (nextPreExp && existing.rer) {
+    for (const key of ['animal','animalOther','biteType','pet','vaccinated','stray','owned','owner','biteDate','biteTime','side','site','bodyView','place','washed','tandok','wound','rig','tt','erig']) delete body[key]
+  }
+  if (nextBooster && existing.rer) {
+    delete body.rig
+    delete body.erig
   }
   if (nextCategory === 'II' && !nextBooster && !nextPreExp) {
     if (existing.billing !== 'Walk-in') {
@@ -863,13 +868,21 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   try {
     const result = await prisma.$transaction(async tx => {
       let externalDose: Awaited<ReturnType<typeof tx.dose.findFirst>> = null
-      if ((becomingBooster && !existing.booster) || becomingPreExp) {
+      if (classificationChanged || (becomingBooster && !existing.booster) || becomingPreExp) {
         const linked = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'dose-case:' + (existing.continuedFromEncounterId || existing.id)}))`
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'followup:' + (existing.continuedFromEncounterId || existing.id)}))`
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'rer-payment:' + existing.id}))`
+        const current = await tx.encounter.findUniqueOrThrow({ where: { id: existing.id }, select: { category: true, booster: true, preExp: true, billing: true, rer: true } })
+        if (current.category !== existing.category || current.booster !== existing.booster || current.preExp !== existing.preExp || current.billing !== existing.billing || current.rer !== existing.rer) throw new Error('Treatment details changed. Reload and try again.')
         const protectedBill = await tx.payment.findFirst({ where: { encounterId: { in: linked }, OR: [{ status: { in: ['Paid', 'Review'] } }, { claimValueCentavos: { gt: 0 } }] }, select: { id: true } })
         if (protectedBill) throw new Error('Existing payment or PhilHealth claim value requires Admin review before changing treatment type.')
+        if (classificationChanged) {
+          const priorDoses = await tx.dose.findMany({ where: { encounterId: { in: linked } }, select: { day: true, dose: true } })
+          if (priorDoses.length && !['Nurse', 'Admin', 'Superadmin'].includes(req.user!.role)) throw new Error('Only a Nurse, Admin or Superadmin can correct classification after a recorded dose.')
+          if (priorDoses.length && !classificationReason) throw new Error('Enter a reason for the classification correction.')
+          if (typeChanged && priorDoses.some(d => d.day !== 'D0' || (d.dose === FOUR_SITE_ID && !nextBooster))) throw new Error('Recorded doses need clinical review before changing treatment type.')
+        }
       }
       if (day0Selection) {
         const linked = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
@@ -932,10 +945,11 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
       const updated = signatureToSave || doctorSignatureToSave || savedDoctorSignatureId
         ? await tx.encounter.findUniqueOrThrow({ where: { id: existing.id } })
         : await tx.encounter.update({ where: { id: existing.id }, data })
+      if (classificationChanged && classificationReason) await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'RER', action: 'Treatment classification corrected', record: existing.registry, branch: servicing, oldValue: JSON.stringify({ category: existing.category, booster: existing.booster, preExp: existing.preExp, billing: existing.billing }), newValue: JSON.stringify({ category: updated.category, booster: updated.booster, preExp: updated.preExp, billing: updated.billing, reason: classificationReason }), time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent } })
       for (const event of refusalEvents) await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: event.kind.toUpperCase() + ' refusal confirmed', record: existing.registry, branch: servicing, oldValue: 'Not refused', newValue: JSON.stringify({ signer: event.signer, confirmedAt: event.time, reason: event.reason, signature: 'Reused admission signature with confirmation' }), time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent } })
       for (const kind of corrections) await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: kind === 'tt' ? 'Corrected Tetanus Toxoid' : 'Corrected ERIG', record: existing.registry, branch: servicing, oldValue: JSON.stringify(treatmentSnapshot(kind, existing[kind])), newValue: JSON.stringify({ ...treatmentSnapshot(kind, updated[kind]), reason: correctionReason }), time: clinicDate() + ' · ' + new Date().toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' }), device: req.userAgent } })
       const patient = await tx.patient.findUnique({ where: { id: updated.patientId } })
-      const payments = await syncOpenBill(tx, existing, updated, patient?.name || '', (becomingBooster && !existing.booster) || becomingPreExp)
+      const payments = await syncOpenBill(tx, existing, updated, patient?.name || '', classificationChanged || (becomingBooster && !existing.booster) || becomingPreExp)
       return { updated, line, movement, payments, externalDose }
     })
     await audit(req, { module: 'RER', action: 'RER saved for ' + result.updated.registry, record: result.updated.registry, branch: servicing })
@@ -959,7 +973,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to save'
-    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('Treatment details changed') || msg.startsWith('Day 0 already') || msg.startsWith('Day 0 has a paid') || msg.startsWith('The booster bill changed') || msg.startsWith('Existing payment or PhilHealth claim value')) return res.status(409).json({ error: msg })
+    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('Treatment details changed') || msg.startsWith('Day 0 already') || msg.startsWith('Day 0 has a paid') || msg.startsWith('The booster bill changed') || msg.startsWith('Existing payment or PhilHealth claim value') || msg.startsWith('Only a Nurse') || msg.startsWith('Enter a reason for the classification') || msg.startsWith('Recorded doses need clinical review')) return res.status(409).json({ error: msg })
     throw err
   }
 })
