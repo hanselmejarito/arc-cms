@@ -4,3 +4,6 @@ node_modules/
 .env
 .next
 .vercel
+*.dump
+*.backup
+*.sql.gz

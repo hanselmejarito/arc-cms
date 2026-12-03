@@ -55,10 +55,10 @@ function shiftEndMins(role: string, shift: string, date = '', branch = '') {
   if (role === 'PhilHealth Officer' || (date >= '2026-11-14' && (['Admin', 'Secretary'].includes(role) || (role === 'Nurse' && !['Guimba', 'Cabanatuan'].includes(branch))))) return 17 * 60
   return 16 * 60
 }
-function overtimeRoom(role: string, shift: string, clockOut: string, branch = '', date = '', schedule?: { morningStart:string; morningEnd:string; nurseStart:string; nurseEnd:string } | null) {
+function overtimeRoom(role: string, shift: string, clockOut: string, branch = '', date = '', schedule?: { morningStart:string; morningEnd:string; nurseStart:string; nurseEnd:string; nightEnd?:string | null } | null) {
   const out = toMins(clockOut)
   const policy = ['Muñoz', 'Palayan'].includes(branch) && date >= '2026-11-11' && shift !== 'Night Shift' && shift !== 'NS'
-  const configuredEnd = schedule ? toMins(role === 'Nurse' ? schedule.nurseEnd : schedule.morningEnd) : null
+  const configuredEnd = schedule ? toMins(shift === 'Night Shift' || shift === 'NS' ? (schedule.nightEnd || '') : role === 'Nurse' ? schedule.nurseEnd : schedule.morningEnd) : null
   const end = configuredEnd ?? (policy ? 18 * 60 : shiftEndMins(role, shift, date, branch)), grace = policy || date >= '2026-11-14' ? 15 : 0
   if (out == null || out <= end + grace) return 0
   return grace ? Math.round((out - end - grace) / 60 * 10000) / 10000 : Math.round((out - end) / 60 * 100) / 100
@@ -80,6 +80,17 @@ function deny(res: { status: (n: number) => { json: (b: object) => unknown } }, 
 }
 
 const invPages = ['stock', 'receiving', 'usage', 'adjustments', 'alerts', 'invreport'] as const
+
+export async function refreshWorkspaceInventory(user: AuthedUser) {
+  if (!invPages.some(p => canPage(user.role, p))) return
+  const inventory = await prisma.inventoryLine.findMany({ where: user.allBranches ? {} : { branch: user.branchName || '' } })
+  const branches = [...new Set(inventory.filter(row => row.date < clinicDate()).map(row => row.branch))]
+  for (const branch of branches) await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'workspace-inventory:' + branch}))`
+    const closed = await catchUpBranch(tx, branch)
+    if (closed) await tx.auditLog.create({ data: { userId: user.id, userName: user.name + ' (' + user.role + ')', module: 'Inventory', action: 'Automatic shift catch-up', record: String(closed) + ' shifts', branch, time: clinicDate() + ' - ' + clinicTime(), device: 'Workspace refresh' } })
+  })
+}
 
 export async function workspaceExtras(user: AuthedUser) {
   const canInv = invPages.some(p => canPage(user.role, p))
@@ -119,21 +130,13 @@ export async function workspaceExtras(user: AuthedUser) {
       : Promise.resolve([] as AuditLog[]),
     seeOt ? prisma.overtimeRequest.findMany({ orderBy: { date: 'desc' } }) : Promise.resolve([] as OvertimeRequest[])
   ] as const)
-  const staleBranches = new Set(canInv ? inventory.filter(row => row.date < clinicDate()).map(row => row.branch) : [])
-  const namesToCatchUp = user.allBranches
-    ? [...staleBranches]
-    : (user.branchName && staleBranches.has(user.branchName) ? [user.branchName] : [])
-  for (const name of namesToCatchUp) await prisma.$transaction(tx => catchUpBranch(tx, name))
-  const [currentInventory, currentLedger] = namesToCatchUp.length
-    ? await Promise.all([prisma.inventoryLine.findMany(), prisma.ledgerRow.findMany({ orderBy: { date: 'asc' } })])
-    : [inventory, ledger]
   const inBranch = (b: string) => user.allBranches || b === user.branchName
   const nurseDuty = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? new Map((await nursesByDuty(prisma)).map(n=>[n.id,n.dutyBranch])) : null
   const schedules = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? await prisma.branchSchedule.findMany({orderBy:{effectiveFrom:'desc'}}) : []
   return {
     branches: branches.map(b=>{const versions=schedules.filter(s=>s.branchName===b.name);const current=versions.find(s=>s.effectiveFrom<=clinicDate());return {...branchClient(b),...(process.env.TEMPORARY_BRANCH_ENABLED==='true'?{night:current?.nightEnabled??b.night,schedules:versions}:{})}}),
-    inventory: currentInventory.filter(x => inBranch(x.branch)).map(inventoryClient),
-    ledger: currentLedger.filter(x => inBranch(x.branch)).map(ledgerClient),
+    inventory: inventory.filter(x => inBranch(x.branch)).map(inventoryClient),
+    ledger: ledger.filter(x => inBranch(x.branch)).map(ledgerClient),
     received: received.filter(x => inBranch(x.branch)).map(receivedClient),
     movements: movements.filter(x => inBranch(x.branch)).map(movementClient).sort(byWhen),
     finance: finance.filter(x => inBranch(x.branch)).map(financeClient),
@@ -166,50 +169,76 @@ opsRouter.get('/ops', requirePage('dashboard'), async (req, res) => {
 
 opsRouter.get('/clock', requireAuth, (_req, res) => res.json({ serverTime: new Date().toISOString() }))
 
-const batchCorrectionSchema = z.object({ expectedBatch: z.string().trim().min(1).max(100), batch: z.string().trim().min(1).max(100), reason: z.string().trim().min(1).max(500) }).strict()
+const batchCorrectionSchema = z.object({
+  expectedBatch: z.string().trim().min(1).max(100), expectedExpiry: dateStr,
+  batch: z.string().trim().min(1).max(100), expiry: dateStr,
+  reason: z.string().trim().min(1).max(500)
+}).strict()
 opsRouter.patch('/inventory/batches/:id', requirePage('stock'), async (req, res) => {
-  if (!['Admin','Superadmin','Nurse'].includes(req.user!.role)) return deny(res, 'Only a Nurse, Admin or Superadmin may correct a batch number.', 403)
+  if (!['Admin','Superadmin','Nurse'].includes(req.user!.role)) return deny(res, 'Only a Nurse, Admin or Superadmin may correct stock details.', 403)
   const parsed = batchCorrectionSchema.safeParse(req.body)
-  if (!parsed.success) return deny(res, 'Enter the batch number and reason for correction.', 400)
-  const { expectedBatch, batch, reason } = parsed.data
-  if (batch === expectedBatch) return deny(res, 'Enter a different batch number.', 400)
+  if (!parsed.success) return deny(res, 'Enter a valid batch number, expiration date and reason.', 400)
+  const { expectedBatch, expectedExpiry, batch, expiry, reason } = parsed.data
+  const validDate = new Date(expiry + 'T00:00:00Z')
+  if (!Number.isFinite(validDate.getTime()) || validDate.toISOString().slice(0, 10) !== expiry) return deny(res, 'Enter a valid expiration date.', 400)
+  if (batch === expectedBatch && expiry === expectedExpiry) return deny(res, 'Change the batch number or expiration date.', 400)
   try {
     const result = await prisma.$transaction(async tx => {
       const locked = await tx.$queryRaw<Array<{id:string}>>`SELECT "id" FROM "InventoryLine" WHERE "id"=${req.params.id} FOR UPDATE`
       if (!locked.length) throw new Error('Batch not found.')
-      const line = await tx.inventoryLine.findUniqueOrThrow({ where:{id:req.params.id} })
-      if (!scopeBranch(req.user!,line.branch)) throw new Error('This is not your branch.')
-      if (line.batch !== expectedBatch) throw new Error('Batch changed. Reload and try again.')
-      const duplicate = await tx.inventoryLine.findFirst({ where:{ branch:line.branch, item:line.item, batch:{equals:batch,mode:'insensitive'}, id:{not:line.id} } })
-      const ambiguous = await tx.inventoryLine.count({ where:{ branch:line.branch,item:line.item,batch:line.batch } })
-      if (duplicate || ambiguous !== 1) throw new Error('Another stock line has the same batch number. Review the stock records before correcting it.')
-      const targetHistory = batch.toLowerCase()===line.batch.toLowerCase()?[]:await Promise.all([tx.receivedRow.count({where:{branch:line.branch,item:line.item,batch:{equals:batch,mode:'insensitive'}}}),tx.movement.count({where:{branch:line.branch,item:line.item,batch:{equals:batch,mode:'insensitive'}}}),tx.dose.count({where:{branch:line.branch,brand:line.item,batch:{equals:batch,mode:'insensitive'},externalFacility:''}}),tx.otherTreatment.count({where:{branch:line.branch,product:line.item,batch:{equals:batch,mode:'insensitive'}}})])
-      if(targetHistory.some(Boolean))throw new Error('Another stock history already uses that batch number. Review it before correcting this batch.')
-      const transfers = await tx.movement.count({ where:{ branch:line.branch,item:line.item,batch:line.batch,OR:[{type:'Transfer in'},{type:'Adjustment · Transfer to other branch'}] } })
-      if (transfers) throw new Error('This batch has branch transfers. Review the affected branches before correcting the batch number.')
-      const old = line.batch, scope={branch:line.branch,item:line.item,batch:old}
-      const oldOther = await tx.otherTreatment.count({where:{branch:line.branch,product:line.item,batch:old,stockLineId:null}})
-      if(oldOther) throw new Error('Some treatment records have no linked stock line. Review them before correcting this batch.')
-      const inventory = await tx.inventoryLine.update({where:{id:line.id},data:{batch}})
-      const ledgerResult = await tx.ledgerRow.updateMany({where:{stockId:line.id,batch:old},data:{batch}})
-      const receivedResult = await tx.receivedRow.updateMany({where:scope,data:{batch}})
-      const movementResult = await tx.movement.updateMany({where:scope,data:{batch}})
-      const doseResult = await tx.dose.updateMany({where:{branch:line.branch,brand:line.item,batch:old,externalFacility:''},data:{batch}})
-      const otherResult = await tx.otherTreatment.updateMany({where:{stockLineId:line.id,batch:old},data:{batch}})
-      await tx.auditLog.create({data:{userId:req.user!.id,userName:req.user!.name+' ('+req.user!.role+')',module:'Inventory',action:'Batch number corrected',record:line.id,branch:line.branch,oldValue:JSON.stringify({item:line.item,batch:old}),newValue:JSON.stringify({item:line.item,batch,reason,records:{ledger:ledgerResult.count,received:receivedResult.count,movements:movementResult.count,doses:doseResult.count,otherTreatments:otherResult.count}}),time:clinicDate()+' · '+clinicTime(),device:req.userAgent}})
+      const line = await tx.inventoryLine.findUniqueOrThrow({ where: { id: req.params.id } })
+      if (!scopeBranch(req.user!, line.branch)) throw new Error('This is not your branch.')
+      if (line.batch !== expectedBatch || line.expiry !== expectedExpiry) throw new Error('Batch changed. Reload and try again.')
+      const other = await tx.inventoryLine.findMany({ where: { branch: line.branch, item: line.item, batch: { equals: line.batch, mode: 'insensitive' }, id: { not: line.id } } })
+      const duplicate = await tx.inventoryLine.findFirst({ where: { branch: line.branch, item: line.item, batch: { equals: batch, mode: 'insensitive' }, expiry, id: { not: line.id } } })
+      if (duplicate) throw new Error('Another stock line already has this batch number and expiry. Ask Admin to review it.')
+      if (batch.toLowerCase() !== line.batch.toLowerCase()) {
+        const targetLegacy = await Promise.all([
+          tx.receivedRow.count({ where: { branch: line.branch, item: line.item, batch: { equals: batch, mode:'insensitive' }, stockLineId:null } }),
+          tx.movement.count({ where: { branch: line.branch, item: line.item, batch: { equals: batch, mode:'insensitive' }, stockLineId:null } }),
+          tx.dose.count({ where: { branch: line.branch, brand: line.item, batch: { equals: batch, mode:'insensitive' }, externalFacility:'', stockLineId:null } })
+        ])
+        if (targetLegacy.some(Boolean)) throw new Error('Another stock history already uses that batch number. Ask Admin to review it.')
+      }
+      const scope = { branch: line.branch, item: line.item, batch: line.batch }
+      const unlinkedReceived = await tx.receivedRow.findMany({ where: { ...scope, stockLineId: null } })
+      const unlinkedMoves = await tx.movement.count({ where: { ...scope, stockLineId: null } })
+      const unlinkedDoses = await tx.dose.count({ where: { branch: line.branch, brand: line.item, batch: line.batch, externalFacility: '', stockLineId: null } })
+      const unlinkedOther = await tx.otherTreatment.count({ where: { branch: line.branch, product: line.item, batch: line.batch, stockLineId: null } })
+      const ambiguous = unlinkedReceived.some(row => row.expiry !== line.expiry) || (other.length > 0 && (unlinkedReceived.length || unlinkedMoves || unlinkedDoses || unlinkedOther))
+      if (ambiguous || unlinkedOther) throw new Error('Some historical records cannot be linked to one expiry. Ask Admin to review before correcting this stock.')
+      const transfers = await tx.movement.count({ where: { ...scope, OR: [{type:'Transfer in'}, {type:'Adjustment · Transfer to other branch'}] } })
+      if (transfers) throw new Error('This batch has branch transfers. Review the affected branches before correcting it.')
+      const includeLegacy = other.length === 0
+      const linked = includeLegacy ? { OR: [{ stockLineId: line.id }, { stockLineId: null }] } : { stockLineId: line.id }
+      const inventory = await tx.inventoryLine.update({ where: { id: line.id }, data: { batch, expiry } })
+      const ledgerResult = await tx.ledgerRow.updateMany({ where: { stockId: line.id, batch: line.batch }, data: { batch } })
+      const receivedResult = await tx.receivedRow.updateMany({ where: { ...scope, ...linked }, data: { batch, expiry, stockLineId: line.id } })
+      const movementResult = await tx.movement.updateMany({ where: { ...scope, ...linked }, data: { batch, stockLineId: line.id } })
+      const doseResult = await tx.dose.updateMany({ where: { branch: line.branch, brand: line.item, batch: line.batch, externalFacility: '', ...linked }, data: { batch, stockLineId: line.id } })
+      const otherResult = await tx.otherTreatment.updateMany({ where: { stockLineId: line.id }, data: { batch, stockExpiry: expiry } })
+      await tx.auditLog.create({ data: { userId:req.user!.id, userName:req.user!.name+' ('+req.user!.role+')', module:'Inventory', action:'Batch and expiry corrected', record:line.id, branch:line.branch, oldValue:JSON.stringify({item:line.item,batch:line.batch,expiry:line.expiry}), newValue:JSON.stringify({item:line.item,batch,expiry,reason,records:{ledger:ledgerResult.count,received:receivedResult.count,movements:movementResult.count,doses:doseResult.count,otherTreatments:otherResult.count}}), time:clinicDate()+' · '+clinicTime(), device:req.userAgent } })
       const [ledger,received,movements,doses] = await Promise.all([
-        tx.ledgerRow.findMany({where:{stockId:line.id}}),tx.receivedRow.findMany({where:{...scope,batch}}),tx.movement.findMany({where:{...scope,batch}}),tx.dose.findMany({where:{branch:line.branch,brand:line.item,batch,externalFacility:''}})
+        tx.ledgerRow.findMany({where:{stockId:line.id}}), tx.receivedRow.findMany({where:{stockLineId:line.id}}),
+        tx.movement.findMany({where:{stockLineId:line.id}}), tx.dose.findMany({where:{stockLineId:line.id}})
       ])
-      return {inventory:inventoryClient(inventory),ledger:ledger.map(ledgerClient),received:received.map(receivedClient),movements:movements.map(movementClient),doses:doses.map(doseClient)}
-    },{isolationLevel:'Serializable'})
+      return { inventory:inventoryClient(inventory), ledger:ledger.map(ledgerClient), received:received.map(receivedClient), movements:movements.map(movementClient), doses:doses.map(doseClient) }
+    }, { isolationLevel:'Serializable' })
     return res.json(result)
   } catch(error) {
-    const message=error instanceof Error?error.message:'Unable to correct batch number.'
-    if(error && typeof error==='object' && 'code' in error && error.code==='P2034')return deny(res,'Stock changed while correcting the batch. Reload and try again.',409)
+    const message=error instanceof Error?error.message:'Unable to correct stock details.'
+    if(error && typeof error==='object' && 'code' in error && error.code==='P2034') return deny(res,'Stock changed while correcting the batch. Reload and try again.',409)
     if(message==='This is not your branch.') return deny(res,message,403)
-    if(/^(Batch|Another stock|This batch|Some treatment)/.test(message))return deny(res,message,409)
+    if(/^(Batch|Another stock|This batch|Some historical)/.test(message)) return deny(res,message,409)
     throw error
   }
+})
+
+// Refresh stock alerts without loading the entire clinical workspace.
+opsRouter.get('/inventory/alerts-snapshot', requirePage('alerts'), async (req, res) => {
+  const user = req.user!
+  const rows = await prisma.inventoryLine.findMany({ where: user.allBranches ? {} : { branch: user.branchName || '' } })
+  return res.json({ inventory: rows.map(inventoryClient) })
 })
 
 const stockInSchema = z.object({
@@ -237,6 +266,7 @@ opsRouter.post('/inventory/stock-in', requireAny('stock', 'receiving', 'alerts')
   if (!meta) return deny(res, 'Unknown item', 400)
   const qty = form.quantity
   const result = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'stock-in:' + form.branch + ':' + form.item}))`
     await catchUpBranch(tx, form.branch)
     const open = await tx.inventoryLine.findFirst({ where: { branch: form.branch } })
     if (open) {
@@ -245,12 +275,14 @@ opsRouter.post('/inventory/stock-in', requireAny('stock', 'receiving', 'alerts')
     }
     const existing = await tx.inventoryLine.findMany({ where: { item: form.item, branch: form.branch } })
     const before = existing.reduce((a, x) => a + x.stock, 0)
-    const line = existing.find(x => x.batch === form.batch)
+    const matches = existing.filter(x => x.batch.toLowerCase() === form.batch.toLowerCase() && x.expiry === form.expiry)
+    if (matches.length > 1) throw new Error('Duplicate stock lines require Admin review before receiving more stock.')
+    const line = matches[0]
     let saved
     if (line) {
       saved = await tx.inventoryLine.update({
         where: { id: line.id },
-        data: { received: line.received + qty, stock: line.stock + qty, expiry: form.expiry, ...(branchRow && !branchRow.night ? { shift: 'MS' as const } : {}) }
+        data: { received: line.received + qty, stock: line.stock + qty, ...(branchRow && !branchRow.night ? { shift: 'MS' as const } : {}) }
       })
     } else {
       saved = await tx.inventoryLine.create({
@@ -277,11 +309,12 @@ opsRouter.post('/inventory/stock-in', requireAny('stock', 'receiving', 'alerts')
     const received = await tx.receivedRow.create({
       data: {
         id: await nextId(tx.receivedRow, 'RCV-', 3),
+        stockLineId: saved.id,
         date: form.date,
         shift: form.shift,
         item: form.item,
         branch: form.branch,
-        batch: form.batch,
+        batch: saved.batch,
         expiry: form.expiry,
         received: qty,
         remaining: before,
@@ -291,6 +324,7 @@ opsRouter.post('/inventory/stock-in', requireAny('stock', 'receiving', 'alerts')
     const movement = await tx.movement.create({
       data: {
         id: await nextId(tx.movement, 'MOV-', 4),
+        stockLineId: saved.id,
         date: form.date,
         time: nowTime(),
         by: req.user!.name,
@@ -299,7 +333,7 @@ opsRouter.post('/inventory/stock-in', requireAny('stock', 'receiving', 'alerts')
         branch: form.branch,
         type: 'Stock In',
         qty,
-        batch: form.batch,
+        batch: saved.batch,
         ref: 'Receiving',
         reason: form.remark || ''
       }
@@ -354,6 +388,7 @@ opsRouter.post('/inventory/stock-out', requireAny('usage', 'stock'), async (req,
     const movement = await tx.movement.create({
       data: {
         id: await nextId(tx.movement, 'MOV-', 4),
+        stockLineId: line.id,
         date: form.date,
         time: nowTime(),
         by: req.user!.name,
@@ -424,6 +459,7 @@ opsRouter.post('/inventory/adjust', requirePage('adjustments'), async (req, res)
     movements.push(await tx.movement.create({
       data: {
         id: await nextId(tx.movement, 'MOV-', 4),
+        stockLineId: line.id,
         date: form.date,
         time: nowTime(),
         by: req.user!.name,
@@ -438,11 +474,12 @@ opsRouter.post('/inventory/adjust', requirePage('adjustments'), async (req, res)
       }
     }))
     if (form.reason === 'Transfer to other branch') {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'stock-in:' + form.to + ':' + form.item}))`
       await catchUpBranch(tx, form.to)
       const destBranch = await tx.branch.findUnique({ where: { name: form.to } })
       const destAll = await tx.inventoryLine.findMany({ where: { item: line.item, branch: form.to } })
       const before = destAll.reduce((a, x) => a + x.stock, 0)
-      const dest = destAll.find(x => x.batch === line.batch)
+      const dest = destAll.find(x => x.batch.toLowerCase() === line.batch.toLowerCase() && x.expiry === line.expiry)
       const anyOpen = destAll[0] || await tx.inventoryLine.findFirst({ where: { branch: form.to } })
       const destShift = destBranch?.night ? (anyOpen?.shift || form.shift) : 'MS'
       const destDate = anyOpen?.date || form.date
@@ -481,6 +518,7 @@ opsRouter.post('/inventory/adjust', requirePage('adjustments'), async (req, res)
       received = await tx.receivedRow.create({
         data: {
           id: await nextId(tx.receivedRow, 'RCV-', 3),
+          stockLineId: destLine.id,
           date: destDate,
           shift: destShift,
           item: line.item,
@@ -495,6 +533,7 @@ opsRouter.post('/inventory/adjust', requirePage('adjustments'), async (req, res)
       movements.push(await tx.movement.create({
         data: {
           id: await nextId(tx.movement, 'MOV-', 4),
+          stockLineId: destLine.id,
           date: destDate,
           time: nowTime(),
           by: req.user!.name,
@@ -1016,7 +1055,7 @@ opsRouter.patch('/employees/:id', requirePage('employees'), async (req, res) => 
         }
       })
     }
-    if (form.status === 'Inactive' && existing.users.length) {
+    if ((form.status === 'Inactive' || password) && existing.users.length) {
       await tx.session.deleteMany({ where: { userId: { in: existing.users.map(u => u.id) } } })
     }
     return tx.employee.findUniqueOrThrow({ where: { id: emp.id }, include: { users: true, payrollEligibilityHistory: true } })
@@ -1110,7 +1149,8 @@ opsRouter.patch('/users/:id', requirePage('users'), async (req, res) => {
     if (!all && emp.branch !== branchName) return deny(res, 'Linked employee must belong to ' + branchName, 400)
   }
   const password = typeof form.password === 'string' ? form.password.trim() : ''
-  const updated = await prisma.user.update({
+  const updated = await prisma.$transaction(async tx => {
+    const result = await tx.user.update({
     where: { id: existing.id },
     data: {
       name: form.name,
@@ -1121,10 +1161,10 @@ opsRouter.patch('/users/:id', requirePage('users'), async (req, res) => {
       status: form.status,
       ...(password ? { passwordHash: await hashPassword(password) } : {})
     }
+    })
+    if (form.status === 'Inactive' || password) await tx.session.deleteMany({ where: { userId: result.id } })
+    return result
   })
-  if (form.status === 'Inactive') {
-    await prisma.session.deleteMany({ where: { userId: updated.id } })
-  }
   const before = {
     Name: existing.name,
     Email: existing.email,
@@ -1325,8 +1365,10 @@ opsRouter.post('/attendance/night/out', requirePage('attendance'), async (req, r
 })
 
 const overtimeFileSchema = z.object({
-  hours: z.coerce.number().positive(),
-  reason: z.string().trim().min(1)
+  hours: z.coerce.number().finite().positive().max(24),
+  reason: z.string().trim().min(1).max(500),
+  shift: z.enum(['morning', 'night']).default('morning'),
+  date: dateStr.optional()
 })
 
 opsRouter.post('/attendance/overtime', requirePage('attendance'), async (req, res) => {
@@ -1336,21 +1378,33 @@ opsRouter.post('/attendance/overtime', requirePage('attendance'), async (req, re
   if (!parsed.success) return deny(res, 'Hours and a reason are required', 400)
   const emp = await prisma.employee.findUnique({ where: { id: user.employeeId } })
   if (!emp) return deny(res, 'Employee record is required to file overtime', 400)
-  const date = clinicDate()
+  const date = parsed.data.date || clinicDate(), shift = parsed.data.shift
+  if (date > clinicDate() || (shift === 'morning' && date !== clinicDate())) return deny(res, 'Select a valid attendance date.', 400)
   const attendance = await prisma.attendance.findUnique({ where: { userId_date: { userId: user.id, date } } })
-  if (!attendance?.clockOut) return deny(res, 'Time Out first', 400)
-  const schedule = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? await prisma.branchSchedule.findFirst({ where:{branchName:attendance.branch,effectiveFrom:{lte:date}},orderBy:{effectiveFrom:'desc'} }) : null
-  const room = overtimeRoom(attendance.roleAtMorning || emp.role, attendance.roleAtMorning ? 'Morning Shift' : emp.shift, attendance.clockOut, attendance.branch, date, schedule)
-  if (room <= 0) return deny(res, 'Time Out is still inside the shift. Overtime starts after the shift ends.', 400)
-  const newPolicy = date >= '2026-11-14' || (['Muñoz', 'Palayan'].includes(attendance.branch) && date >= '2026-11-11' && emp.shift !== 'Night Shift' && emp.shift !== 'NS')
+  const clockOut = shift === 'night' ? attendance?.nightClockOut : attendance?.clockOut
+  const clockIn = shift === 'night' ? attendance?.nightClockIn : attendance?.clockIn
+  if (!attendance || !clockIn || !clockOut) return deny(res, 'Complete Time In and Time Out for this shift first.', 400)
+  const dutyBranch = shift === 'night' ? (attendance.nightBranch || attendance.branch) : attendance.branch
+  const schedule = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? await prisma.branchSchedule.findFirst({ where:{branchName:dutyBranch,effectiveFrom:{lte:date}},orderBy:{effectiveFrom:'desc'} }) : null
+  const dutyShift = shift === 'night' ? 'Night Shift' : (attendance.roleAtMorning ? 'Morning Shift' : emp.shift)
+  const dutyRole = shift === 'night' ? (attendance.roleAtNight || emp.role) : (attendance.roleAtMorning || emp.role)
+  const scheduledEnd = shift === 'night' ? (schedule?.nightEnd || '23:00') : ''
+  const room = overtimeRoom(dutyRole, dutyShift, clockOut, dutyBranch, date, schedule)
+  if (room <= 0) return deny(res, 'No overtime is available after the shift threshold.', 400)
+  const newPolicy = date >= '2026-11-14' || (['Muñoz', 'Palayan'].includes(dutyBranch) && date >= '2026-11-11' && dutyShift !== 'Night Shift' && dutyShift !== 'NS')
   const hours = newPolicy ? Math.round(parsed.data.hours * 10000) / 10000 : Math.round(parsed.data.hours * 100) / 100
-  if (hours > room + 0.001) return deny(res, 'Overtime cannot exceed the time after the shift ends (' + room + ' hours)', 400)
-  const existing = await prisma.overtimeRequest.findUnique({ where: { employeeId_date: { employeeId: emp.id, date } } })
-  if (existing && existing.status !== 'Pending') return deny(res, 'This request is already decided', 409)
-  const saved = existing
-    ? await prisma.overtimeRequest.update({ where: { id: existing.id }, data: { hours, reason: parsed.data.reason } })
-    : await prisma.overtimeRequest.create({ data: { employeeId: emp.id, date, hours, reason: parsed.data.reason, status: 'Pending' } })
-  await audit(req, { module: 'Attendance', action: 'Overtime requested', record: emp.name + ' · ' + date, branch: emp.branch, newValue: hours + ' h · ' + parsed.data.reason })
+  if (hours > room + 0.00001) return deny(res, 'Overtime cannot exceed the eligible time (' + room + ' hours).', 400)
+  const existing = await prisma.overtimeRequest.findUnique({ where: { employeeId_date_shift: { employeeId: emp.id, date, shift } } })
+  const changedDuty = shift === 'night' && existing && (existing.attendanceId !== attendance.id || existing.dutyBranch !== dutyBranch || existing.clockOutAtRequest !== clockOut || existing.scheduledEndAtRequest !== scheduledEnd)
+  if (existing && existing.status !== 'Pending' && !changedDuty) return deny(res, 'This request is already decided.', 409)
+  const details = { hours, reason: parsed.data.reason, attendanceId: attendance.id, dutyBranch, clockOutAtRequest: clockOut, scheduledEndAtRequest: scheduledEnd }
+  let saved
+  if (existing) {
+    const changed = await prisma.overtimeRequest.updateMany({ where: { id: existing.id, status: existing.status, updatedAt: existing.updatedAt }, data: { ...details, ...(changedDuty ? { status: 'Pending', decisionReason: '', by: '', decidedAt: null } : {}) } })
+    if (!changed.count) return deny(res, 'The request changed. Reload and try again.', 409)
+    saved = await prisma.overtimeRequest.findUniqueOrThrow({ where: { id: existing.id } })
+  } else saved = await prisma.overtimeRequest.create({ data: { employeeId: emp.id, date, shift, ...details } })
+  await audit(req, { module: 'Attendance', action: 'Overtime requested', record: emp.name + ' · ' + date + ' · ' + shift, branch: dutyBranch, newValue: hours + ' h · ' + parsed.data.reason })
   res.json(overtimeRequestClient(saved))
 })
 
@@ -1365,15 +1419,24 @@ opsRouter.post('/attendance/overtime/:id/decide', requirePage('payroll'), async 
   if (!parsed.success) return deny(res, 'A reason is required', 400)
   const row = await prisma.overtimeRequest.findUnique({ where: { id: String(req.params.id) } })
   if (!row) return deny(res, 'Overtime request not found', 404)
+  if (row.status !== 'Pending') return deny(res, 'This overtime request has already been decided.', 409)
+  if (row.shift === 'night') {
+    const attendance = await prisma.attendance.findUnique({ where: { id: row.attendanceId }, include: { user: { select: { employeeId: true } } } })
+    const dutyBranch = attendance?.nightBranch || attendance?.branch || ''
+    const schedule = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? await prisma.branchSchedule.findFirst({ where: { branchName: dutyBranch, effectiveFrom: { lte: row.date } }, orderBy: { effectiveFrom: 'desc' } }) : null
+    if (!attendance || attendance.user.employeeId !== row.employeeId || attendance.date !== row.date || attendance.nightClockOut !== row.clockOutAtRequest || dutyBranch !== row.dutyBranch || (schedule?.nightEnd || '23:00') !== row.scheduledEndAtRequest) return deny(res, 'Attendance or schedule changed. Ask the employee to update the overtime request.', 409)
+  }
   if (req.user!.employeeId && req.user!.employeeId === row.employeeId) return deny(res, 'You cannot approve your own overtime')
   const emp = await prisma.employee.findUnique({ where: { id: row.employeeId } })
   if (!emp) return deny(res, 'Employee not found', 400)
   if (!req.user!.allBranches && emp.branch !== req.user!.branchName) return deny(res, 'This is not your branch')
-  const saved = await prisma.overtimeRequest.update({
-    where: { id: row.id },
+  const claimed = await prisma.overtimeRequest.updateMany({
+    where: { id: row.id, status: 'Pending', updatedAt: row.updatedAt },
     data: { status: parsed.data.status, decisionReason: parsed.data.reason, by: req.user!.name + ' (' + req.user!.role + ')', decidedAt: new Date() }
   })
-  await audit(req, { module: 'Payroll', action: 'Overtime ' + parsed.data.status.toLowerCase(), record: emp.name + ' · ' + row.date, branch: emp.branch, oldValue: row.status, newValue: parsed.data.status + ' · ' + parsed.data.reason })
+  if (!claimed.count) return deny(res, 'This overtime request changed. Reload and review it again.', 409)
+  const saved = await prisma.overtimeRequest.findUniqueOrThrow({ where: { id: row.id } })
+  await audit(req, { module: 'Payroll', action: 'Overtime ' + parsed.data.status.toLowerCase(), record: emp.name + ' · ' + row.date + ' · ' + row.shift, branch: row.dutyBranch || emp.branch, oldValue: row.status, newValue: parsed.data.status + ' · ' + parsed.data.reason })
   res.json(overtimeRequestClient(saved))
 })
 

@@ -1,9 +1,10 @@
 export async function api(path, opts = {}) {
   const { body, method, headers, ...rest } = opts
+  const requestMethod = method || (body ? 'POST' : 'GET')
   const res = await fetch(path, {
-    method: method || (body ? 'POST' : 'GET'),
+    method: requestMethod,
     credentials: 'include',
-    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(!['GET', 'HEAD'].includes(requestMethod.toUpperCase()) ? { 'X-ARC-Request': '1' } : {}), ...headers },
     body: body !== undefined ? JSON.stringify(body) : undefined,
     ...rest
   })
@@ -15,7 +16,7 @@ export async function api(path, opts = {}) {
 export const loginApi = (email, password, remember) => api('/api/auth/login', { body: { email, password, remember } })
 export const logoutApi = () => api('/api/auth/logout', { method: 'POST' })
 export const meApi = () => api('/api/auth/me')
-export const loadClinical = () => api('/api/clinical')
+export const loadClinical = async () => { await api('/api/workspace/refresh', { method: 'POST' }); return api('/api/clinical') }
 export const createPatientApi = body => api('/api/patients', { body })
 export const updatePatientApi = (id, body) => api('/api/patients/' + id, { method: 'PATCH', body })
 export const admitApi = body => api('/api/admissions', { body })

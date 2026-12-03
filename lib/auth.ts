@@ -31,7 +31,7 @@ export function cookieOpts(remember: boolean) {
   return {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.COOKIE_SECURE === 'true',
+    secure: process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true',
     path: '/',
     ...(remember ? { maxAge: 7 * 24 * 3600 * 1000 } : {})
   }

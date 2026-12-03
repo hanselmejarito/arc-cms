@@ -18,6 +18,7 @@ export type DoseInput = {
   animalStatus: '' | 'Alive' | 'Lost/Stray' | 'Dead'
   vaccinator: string
   batch?: string
+  stockLineId?: string
   signature?: string
   signatureMethod?: 'pen' | 'upload'
   recordedBy?: string
@@ -64,7 +65,7 @@ export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, b
   const advised = idPep && input.day === 'D7' ? 'Day 21/28 · optional' : idPep && input.day === 'D28' ? 'Optional dose recorded' : next ? (DAY_LABEL[next[0]] || next[0]) + ' · ' + addDaysUtc(anchor, next[1]) : 'Series complete'
   const servicing = servicingBranch(enc)
   const uses = doseUses(input.dose, enc.vaccine)
-  const consumed = await applyConsume(tx, enc.brand, servicing, uses, input.batch || undefined)
+  const consumed = await applyConsume(tx, enc.brand, servicing, uses, input.batch || undefined, input.stockLineId || undefined)
   if ('error' in consumed) throw new Error(consumed.error)
   const created = await tx.dose.create({
     data: {
@@ -76,7 +77,8 @@ export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, b
       dose: input.dose,
       side: input.side,
       brand: enc.brand,
-      batch: input.batch || consumed.line.batch,
+      batch: consumed.line.batch,
+      stockLineId: consumed.line.id,
       route: input.dose.includes('IM') ? 'IM' : 'ID',
       advised,
       animalStatus: input.animalStatus,
@@ -99,6 +101,7 @@ export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, b
       qty: consumed.vials,
       uses,
       batch: consumed.line.batch,
+      stockLineId: consumed.line.id,
       ref: enc.registry,
       reason: 'Treatment usage'
     }

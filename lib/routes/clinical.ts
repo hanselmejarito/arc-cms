@@ -25,7 +25,7 @@ import { addsOtherOnlyServices, boosterServiceForBrand, isBoosterVaccineLine } f
 import { treatmentChanged, treatmentRecorded, treatmentSnapshot, type TreatmentKind } from '../treatmentRecordLock.js'
 import { FOUR_SITE_ID, validDoseSide, validDoseSideCorrection } from '../../src/doseSide.js'
 import { ensureFollowupCharge } from '../followupCharge.js'
-import { workspaceExtras } from './ops.js'
+import { refreshWorkspaceInventory, workspaceExtras } from './ops.js'
 import { readPhoto } from '../photoInput.js'
 import { readSignature } from '../signatureInput.js'
 import { otherPaymentClient, otherPendingClients } from '../otherTreatment.js'
@@ -77,7 +77,7 @@ clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
     (await prisma.otherTreatment.findMany({ where: { branch: user.branchName || '' }, select: { patientId: true }, distinct: ['patientId'] })).map(t => t.patientId)
   )
   const scopedEnc = encounters.filter(e => inScopeEncounter(user, e))
-  const payments = await repairStaleOpenBills(scopedEnc, paymentRows)
+  const payments = paymentRows
   const scopedIds = new Set(scopedEnc.map(e => e.id))
   const reportGroups = acceptedDoseGroups(encounters, referrals)
   const admissionKinds = admissionKindsForReport(encounters, reportGroups)
@@ -128,6 +128,15 @@ clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
     audit: (user.allBranches || ALL_BRANCH_ROLES.includes(user.role) ? auditRows : auditRows.filter(a => a.branch === user.branchName && (!user.strictBranchScope || !['Employees','Payroll','Users','Signature'].includes(a.module)))).map(publicAudit),
     ...extras
   })
+})
+
+clinicalRouter.post('/workspace/refresh', requirePage('dashboard'), async (req, res) => {
+  const user = req.user!
+  await refreshWorkspaceInventory(user)
+  if (['patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule'].some(p => canPage(user.role, p))) {
+    await repairStaleOpenBills(user)
+  }
+  return res.json({ ok: true })
 })
 
 clinicalRouter.get('/registry/next', requirePage('admissions'), async (req, res) => {
@@ -379,7 +388,7 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
       const age = ageFrom(form.birthday)
       patient = await tx.patient.create({
         data: {
-          id, ...form, name: fullName(form), age,
+          id, ...form, branch: visit.branch, name: fullName(form), age,
           senior: age >= 60,
           philhealth: form.philhealth || forPH,
           classification: (form.philhealth || forPH) ? 'PhilHealth' : 'Walk-in',
@@ -524,28 +533,30 @@ function needsOpenBillRewrite(enc: Encounter, rows: Payment[], externalDay0 = fa
   return !openBillsMatch(open, specs)
 }
 
-async function repairStaleOpenBills(encounters: Encounter[], payments: Payment[]) {
-  const linkedIds = [...new Set(encounters.flatMap(e => [e.id, e.continuedFromEncounterId, e.receivingEncounterId]).filter(Boolean) as string[])]
-  const externalDay0s = new Set((await prisma.dose.findMany({ where: { encounterId: { in: linkedIds }, day: 'D0', externalFacility: { not: '' } }, select: { encounterId: true } })).map(d => d.encounterId))
-  const stale = encounters.filter(enc => {
-    const rows = payments.filter(p => p.encounterId === enc.id)
-    // Do not silently rewrite a pre-existing generic bill merely because its brand is Speeda.
-    const externalDay0 = [enc.id, enc.continuedFromEncounterId, enc.receivingEncounterId].some(id => !!id && externalDay0s.has(id))
-    if (!enc.booster && enc.brand?.trim().toLowerCase() === 'speeda' && !needsOpenBillRewrite({ ...enc, brand: '' }, rows, externalDay0)) return false
-    return enc.day0BillingMode !== 'recorded' && !enc.past && enc.rer && enc.billing !== 'PhilHealth' && enc.billing !== 'For PhilHealth' && needsOpenBillRewrite(enc, rows, externalDay0)
+async function repairStaleOpenBills(user: AuthedUser) {
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('workspace-billing-repair'))`
+    const encounters = (await tx.encounter.findMany()).filter(e => inScopeEncounter(user, e))
+    const payments = await tx.payment.findMany({ where: { encounterId: { in: encounters.map(e => e.id) } } })
+    const linkedIds = [...new Set(encounters.flatMap(e => [e.id, e.continuedFromEncounterId, e.receivingEncounterId]).filter(Boolean) as string[])]
+    const externalDay0s = new Set((await tx.dose.findMany({ where: { encounterId: { in: linkedIds }, day: 'D0', externalFacility: { not: '' } }, select: { encounterId: true } })).map(d => d.encounterId))
+    const stale = encounters.filter(enc => {
+      const rows = payments.filter(p => p.encounterId === enc.id)
+      // Do not silently rewrite a pre-existing generic bill merely because its brand is Speeda.
+      const externalDay0 = [enc.id, enc.continuedFromEncounterId, enc.receivingEncounterId].some(id => !!id && externalDay0s.has(id))
+      if (!enc.booster && enc.brand?.trim().toLowerCase() === 'speeda' && !needsOpenBillRewrite({ ...enc, brand: '' }, rows, externalDay0)) return false
+      return enc.day0BillingMode !== 'recorded' && !enc.past && enc.rer && enc.billing !== 'PhilHealth' && enc.billing !== 'For PhilHealth' && needsOpenBillRewrite(enc, rows, externalDay0)
+    })
+    if (!stale.length) return
+    const names = new Map((await tx.patient.findMany({
+      where: { id: { in: stale.map(e => e.patientId) } },
+      select: { id: true, name: true }
+    })).map(p => [p.id, p.name]))
+    for (const enc of stale) {
+      await syncOpenBill(tx, enc, enc, names.get(enc.patientId) || '')
+      await tx.auditLog.create({ data: { userId: user.id, userName: user.name + ' (' + user.role + ')', module: 'Payment', action: 'Automatic open bill repair', record: enc.registry, branch: enc.branch, time: clinicDate() + ' - ' + clinicTime(), device: 'Workspace refresh' } })
+    }
   })
-  if (!stale.length) return payments
-  const names = new Map((await prisma.patient.findMany({
-    where: { id: { in: stale.map(e => e.patientId) } },
-    select: { id: true, name: true }
-  })).map(p => [p.id, p.name]))
-  const rewritten = await prisma.$transaction(async tx => {
-    const out: Payment[] = []
-    for (const enc of stale) out.push(...await syncOpenBill(tx, enc, enc, names.get(enc.patientId) || ''))
-    return out
-  })
-  const staleIds = new Set(stale.map(e => e.id))
-  return [...payments.filter(p => !staleIds.has(p.encounterId)), ...rewritten]
 }
 
 async function syncRecordedRerBill(tx: Prisma.TransactionClient, enc: Encounter, patientName: string, rows: Payment[], repairNewBoosterDose = false) {
@@ -797,6 +808,39 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   const data: Record<string, unknown> = {}
   for (const k of allowed) if (k in body) data[k] = body[k]
   if (day0Selection) data.day0BillingMode = 'recorded'
+  if ('tt' in data && treatmentSnapshot('tt', existing.tt).given === true && treatmentSnapshot('tt', data.tt).given !== true) return res.status(409).json({ error: 'A recorded TT dose cannot be reversed here; inventory needs review.' })
+  // The browser may request reuse, but only the server can attach the saved signature and metadata.
+  const refusalEvents: Array<{ kind: TreatmentKind; signer: string; time: string; reason: string }> = []
+  for (const kind of ['tt', 'erig'] as TreatmentKind[]) {
+    if (!(kind in data)) continue
+    const incoming = data[kind]
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return res.status(400).json({ error: 'Invalid treatment details.' })
+    const previous = (existing[kind] || {}) as Record<string, unknown>
+    const input = { ...(incoming as Record<string, unknown>) }
+    for (const key of ['refusalSignature','refusalSigner','refusalSignedAt','refusalRecordedBy','refusalRecordedByName']) delete input[key]
+    const reason = typeof input.refusalReason === 'string' ? input.refusalReason.trim() : ''
+    if (reason.length > 500) return res.status(400).json({ error: 'Refusal reason must be 500 characters or fewer.' })
+    input.refusalReason = reason
+    if (kind === 'tt') {
+      if (['given', 'refused', 'withPrevious'].filter(key => input[key] === true).length > 1 && treatmentChanged('tt', previous, input)) return res.status(400).json({ error: 'Choose only one: Given, Refused or With Previous for TT.' })
+      const remarks = typeof input.previousRemarks === 'string' ? input.previousRemarks.trim() : ''
+      if (remarks.length > 500) return res.status(400).json({ error: 'Previous TT remarks must be 500 characters or fewer.' })
+      input.previousRemarks = remarks
+      if (input.withPrevious === true && !remarks && (previous.withPrevious !== true || treatmentChanged('tt', previous, input))) return res.status(400).json({ error: 'Enter remarks for the previous TT.' })
+    }
+    if (input.refused === true && (previous.refused !== true || (!previous.refusalSignature && body[kind + 'RefusalConfirmed'] === true))) {
+      if (body[kind + 'RefusalConfirmed'] !== true) return res.status(400).json({ error: 'Confirm the patient or guardian authorizes signature reuse for ' + kind.toUpperCase() + ' refusal.' })
+      const signature = existing.consentSignature || signatureToSave
+      const signer = existing.consentBy || (typeof body.consentBy === 'string' ? body.consentBy.trim() : '')
+      if (!signature || !signer) return res.status(400).json({ error: 'A saved patient or guardian signature and name are required for refusal.' })
+      const time = new Date().toISOString()
+      Object.assign(input, { refusalSignature: signature, refusalSigner: signer, refusalSignedAt: time, refusalRecordedBy: req.user!.id, refusalRecordedByName: req.user!.name })
+      refusalEvents.push({ kind, signer, time, reason })
+    } else if (input.refused === true && previous.refused === true) {
+      for (const key of ['refusalSignature','refusalSigner','refusalSignedAt','refusalRecordedBy','refusalRecordedByName']) if (previous[key] != null) input[key] = previous[key]
+    }
+    data[kind] = input
+  }
   const corrections = (['tt', 'erig'] as TreatmentKind[]).filter(kind => kind in data && treatmentRecorded(kind, existing[kind]) && treatmentChanged(kind, existing[kind], data[kind]))
   const correctionReason = typeof body.treatmentCorrectionReason === 'string' ? body.treatmentCorrectionReason.trim() : ''
   if (corrections.length && !['Admin', 'Superadmin', 'Nurse'].includes(req.user!.role)) return res.status(403).json({ error: 'Only a Nurse, Admin or Superadmin can correct saved TT or ERIG details.' })
@@ -840,6 +884,11 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
           await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: 'External dose recorded', record: existing.registry + ' · D0', branch: servicingBranch(existing), oldValue: '', newValue: JSON.stringify({ date: externalInput.date, facility: externalInput.facility, source: 'Patient-reported', remarks: externalInput.remarks }), time: clinicDate(), device: req.userAgent } })
         }
       }
+      if (refusalEvents.length) {
+        await tx.$queryRaw`SELECT id FROM "Encounter" WHERE id = ${existing.id} FOR UPDATE`
+        const current = await tx.encounter.findUniqueOrThrow({ where: { id: existing.id } })
+        if (current.consentSignature !== existing.consentSignature || current.consentBy !== existing.consentBy || refusalEvents.some(event => treatmentChanged(event.kind, existing[event.kind], current[event.kind]))) throw new Error('Treatment details changed. Reload and try again.')
+      }
       if (corrections.length) {
         const current = await tx.encounter.findUniqueOrThrow({ where: { id: existing.id } })
         if (corrections.some(kind => treatmentChanged(kind, existing[kind], current[kind]))) throw new Error('Treatment details changed. Reload and try again.')
@@ -881,6 +930,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
       const updated = signatureToSave || doctorSignatureToSave || savedDoctorSignatureId
         ? await tx.encounter.findUniqueOrThrow({ where: { id: existing.id } })
         : await tx.encounter.update({ where: { id: existing.id }, data })
+      for (const event of refusalEvents) await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: event.kind.toUpperCase() + ' refusal confirmed', record: existing.registry, branch: servicing, oldValue: 'Not refused', newValue: JSON.stringify({ signer: event.signer, confirmedAt: event.time, reason: event.reason, signature: 'Reused admission signature with confirmation' }), time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent } })
       for (const kind of corrections) await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: kind === 'tt' ? 'Corrected Tetanus Toxoid' : 'Corrected ERIG', record: existing.registry, branch: servicing, oldValue: JSON.stringify(treatmentSnapshot(kind, existing[kind])), newValue: JSON.stringify({ ...treatmentSnapshot(kind, updated[kind]), reason: correctionReason }), time: clinicDate() + ' · ' + new Date().toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' }), device: req.userAgent } })
       const patient = await tx.patient.findUnique({ where: { id: updated.patientId } })
       const payments = await syncOpenBill(tx, existing, updated, patient?.name || '')
@@ -890,7 +940,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     if (signatureToSave) await audit(req, { module: 'Consent', action: 'Admission signature recorded', record: result.updated.registry, branch: servicing })
     if (doctorSignatureToSave) await audit(req, { module: 'RER', action: 'Doctor signature recorded (' + body.doctorSignatureMethod + ')', record: result.updated.registry, branch: servicing })
     if (savedDoctorSignatureId) await audit(req, { module: 'RER', action: 'Saved doctor signature recorded · signer '+savedDoctorSignatureId, record: result.updated.registry, branch: servicing })
-    const day0 = body.day0 as { given?: boolean; date?: string; dose?: string; time?: string; side?: string; vaccinator?: string; batch?: string; animalStatus?: string; signature?: string; signatureMethod?: 'pen' | 'upload'; savedSignatureId?: string; savedSignatureVersion?: string } | undefined
+    const day0 = body.day0 as { given?: boolean; date?: string; dose?: string; time?: string; side?: string; vaccinator?: string; batch?: string; stockLineId?: string; animalStatus?: string; signature?: string; signatureMethod?: 'pen' | 'upload'; savedSignatureId?: string; savedSignatureVersion?: string } | undefined
     const vaccinator = String(day0?.vaccinator || body.vaccinator || '')
     const auto = day0?.given === true
       ? await autoDay0Extras(result.updated, req.user!.name, vaccinator, day0, req.user!.id)
@@ -966,6 +1016,7 @@ const doseSchema = z.object({
   animalStatus: z.enum(['', 'Alive', 'Lost/Stray', 'Dead']),
   vaccinator: z.string().min(1),
   batch: z.string().optional().default(''),
+  stockLineId: z.string().optional().default(''),
   signature: z.string().max(350000).optional(),
   signatureMethod: z.enum(['pen','upload']).optional(),
   savedSignatureId: z.string().min(1).max(200).optional(),
@@ -1375,8 +1426,9 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
       let line: InventoryLine | null = null
       let movement: Movement | null = null
       if (delta !== 0 && !existing.batch) throw new Error('The original dose batch is missing. Ask Admin to review the stock record before correcting the number of sites.')
+      if (delta !== 0 && !existing.stockLineId && await tx.inventoryLine.count({ where: { item: enc.brand, branch: servicing, batch: existing.batch } }) !== 1) throw new Error('The original stock line is ambiguous. Ask Admin to review this dose before correcting it.')
       if (delta > 0) {
-        const consumed = await applyConsume(tx, enc.brand, servicing, delta, existing.batch)
+        const consumed = await applyConsume(tx, enc.brand, servicing, delta, existing.batch, existing.stockLineId || undefined)
         if ('error' in consumed) throw new Error(consumed.error)
         line = consumed.line
         movement = await tx.movement.create({
@@ -1392,12 +1444,13 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
             qty: consumed.vials,
             uses: delta,
             batch: consumed.line.batch,
+            stockLineId: consumed.line.id,
             ref: enc.registry,
             reason: 'Corrected ' + req.params.day
           }
         })
       } else if (delta < 0) {
-        const restored = await applyRestore(tx, enc.brand, servicing, existing.batch, -delta)
+        const restored = await applyRestore(tx, enc.brand, servicing, existing.batch, -delta, existing.stockLineId || undefined)
         if ('error' in restored) throw new Error(restored.error)
         line = restored.line
         movement = await tx.movement.create({
@@ -1413,6 +1466,7 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
             qty: restored.vials,
             uses: delta,
             batch: existing.batch,
+            stockLineId: restored.line.id,
             ref: enc.registry,
             reason: 'Corrected ' + req.params.day
           }
@@ -1466,7 +1520,7 @@ async function autoDay0Extras(
   enc: Encounter,
   by: string,
   vaccinator?: string,
-  day0?: { date?: string; dose?: string; time?: string; side?: string; vaccinator?: string; batch?: string; animalStatus?: string; signature?: string; signatureMethod?: 'pen' | 'upload'; savedSignatureId?: string; savedSignatureVersion?: string },
+  day0?: { date?: string; dose?: string; time?: string; side?: string; vaccinator?: string; batch?: string; stockLineId?: string; animalStatus?: string; signature?: string; signatureMethod?: 'pen' | 'upload'; savedSignatureId?: string; savedSignatureVersion?: string },
   recordedBy?: string
 ): Promise<AutoDay0Extras> {
   try {
@@ -1501,7 +1555,7 @@ async function autoDay0Extras(
         side: day0.side === 'L/R' ? 'L/R' : day0.side === 'R' ? 'R' : 'L',
         animalStatus: day0.animalStatus === 'Lost/Stray' || day0.animalStatus === 'Dead' || day0.animalStatus === 'Alive' ? day0.animalStatus : '',
         vaccinator: nurse.name,
-        batch: day0.batch || ''
+        batch: day0.batch || '', stockLineId: day0.stockLineId || ''
       }, by)
       const patient = await tx.patient.findUnique({ where: { id: enc.patientId } })
       const payments = enc.day0BillingMode === 'recorded' ? await syncOpenBill(tx, enc, enc, patient?.name || '', true) : null
@@ -1560,6 +1614,68 @@ clinicalRouter.post('/notes', requirePage('notes'), async (req, res) => {
   }) } catch(error){const message=error instanceof Error?error.message:'';if(message.startsWith('The saved signature')||message.startsWith('The selected'))return res.status(409).json({error:message});throw error}
   await audit(req, { module: 'Progress note', action: 'Progress note linked to ' + enc.registry + (signature ? ' · signature recorded (' + signature.method + (savedSignatureId?' · saved signer '+savedSignatureId:'') + ')' : ''), record: enc.registry, branch: created.branch })
   res.json(noteClient(created))
+})
+
+// Clinical amendments preserve the previous signed version and are committed with the audit entry.
+const noteText = z.string().max(2000)
+const noteCorrectionSchema = z.object({
+  revision: z.number().int().nonnegative(), reason: z.string().trim().min(1).max(500),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), animal: z.string().max(100), staff:z.string().trim().min(1).max(150),
+  s: z.object({fever:z.boolean(),rashes:z.boolean(),numbness:z.boolean(),headaches:z.boolean(),others:noteText}),
+  o: z.object({temp:noteText,bp:noteText,hr:noteText,weakness:z.boolean(),hydrophobia:z.boolean(),aerophobia:z.boolean(),photophobia:z.boolean(),rashes:z.boolean(),others:noteText}),
+  a: z.object({spBite:z.boolean(),healed:z.boolean(),others:noteText}),
+  p: z.object({day:noteText,erig:z.boolean(),returnDay:noteText,observe:z.boolean(),others:noteText}),
+  signature: z.string().max(350000).optional(), signatureMethod: z.enum(['pen','upload']).optional().or(z.literal('')),
+  savedSignatureId:z.string().max(200).optional(), savedSignatureVersion:z.string().max(100).optional(), savedSignatureConfirmed:z.boolean().optional()
+}).superRefine((v,ctx)=>{
+  const saved=!!v.savedSignatureId, fresh=!!v.signature
+  if(saved===fresh||(saved&&(!v.savedSignatureVersion||v.savedSignatureConfirmed!==true))||(fresh&&!['pen','upload'].includes(v.signatureMethod||'')))ctx.addIssue({code:z.ZodIssueCode.custom,message:'Select a new signature or confirm the saved signature.'})
+})
+const noteVoidSchema = z.object({revision:z.number().int().nonnegative(),reason:z.string().trim().min(1).max(500)})
+const mayAmendNote = (user: AuthedUser) => ['Nurse','Admin','Superadmin'].includes(user.role) && canPage(user.role,'notes')
+clinicalRouter.get('/notes/:id/history', requirePage('notes'), async (req,res)=>{
+  const note=await prisma.progressNote.findUnique({where:{id:String(req.params.id)},include:{encounter:true}})
+  if(!note)return res.status(404).json({error:'Progress note not found.'})
+  if(!mayAmendNote(req.user!)||!inScopeEncounter(req.user!,note.encounter))return res.status(403).json({error:'Not authorized for this progress note.'})
+  return res.json(await prisma.progressNoteRevision.findMany({where:{noteId:note.id},orderBy:{createdAt:'desc'}}))
+})
+clinicalRouter.post('/notes/:id/:action', requirePage('notes'), async (req,res)=>{
+  const action=String(req.params.action)
+  if(!['correct','void'].includes(action))return res.status(404).json({error:'Not found.'})
+  if(!mayAmendNote(req.user!))return res.status(403).json({error:'Only a Nurse, Admin or Superadmin can correct or void a progress note.'})
+  const parsed=action==='correct'?noteCorrectionSchema.safeParse(req.body):noteVoidSchema.safeParse(req.body)
+  if(!parsed.success)return res.status(400).json({error:'Provide valid note details, a reason and a new signature for corrections.'})
+  const data=parsed.data, user=req.user!
+  const note=await prisma.progressNote.findUnique({where:{id:String(req.params.id)},include:{encounter:true}})
+  if(!note)return res.status(404).json({error:'Progress note not found.'})
+  if(!inScopeEncounter(user,note.encounter))return res.status(403).json({error:'This is not your branch.'})
+  if(note.voidedAt||note.revision!==data.revision)return res.status(409).json({error:'This note has changed or was voided. Reload before trying again.'})
+  const correction=action==='correct'?noteCorrectionSchema.parse(req.body):null
+  let captured:ReturnType<typeof readSignature>=null
+  if(correction?.signature){try{captured=readSignature(correction.signature,correction.signatureMethod)}catch{return res.status(400).json({error:'Choose a valid new signature.'})};if(!captured)return res.status(400).json({error:'A signature is required for the corrected note.'})}
+  let result:ReturnType<typeof noteClient>|null
+  try{result=await prisma.$transaction(async tx=>{
+    let patch:Prisma.ProgressNoteUpdateManyMutationInput
+    if(correction){
+      let signature=captured
+      if(correction.savedSignatureId){
+        const row=await tx.staffSignature.findUnique({where:{id:correction.savedSignatureId}})
+        if(!row||!['Doctor','Nurse'].includes(row.kind))throw new Error('The saved signature is no longer available. Reload and try again.')
+        signature=await resolveStaffSignature(tx,correction.savedSignatureId,row.kind as 'Doctor'|'Nurse',correction.staff,note.branch,correction.savedSignatureVersion||'')
+      }
+      if(!signature)throw new Error('A signature is required for the corrected note.')
+      patch={date:correction.date,animal:correction.animal,staff:correction.staff,s:correction.s,o:correction.o,a:correction.a,p:correction.p,signature:signature.image,signatureMethod:signature.method,signedAt:new Date(),recordedBy:user.id,revision:{increment:1}}
+    }else patch={voidedAt:new Date(),voidReason:data.reason,voidedBy:user.name,revision:{increment:1}}
+    const updated=await tx.progressNote.updateMany({where:{id:note.id,revision:data.revision,voidedAt:null,signature:note.signature},data:patch})
+    if(!updated.count)return null
+    const {encounter,...previous}=note
+    await tx.progressNoteRevision.create({data:{noteId:note.id,action,reason:data.reason,snapshot:JSON.parse(JSON.stringify(previous)),actorId:user.id,actorName:user.name}})
+    if(correction?.savedSignatureId)await auditSavedSignatureUse(tx,user,correction.savedSignatureId,note.encounter.registry+' · SOAP correction',note.branch,req.userAgent)
+    await tx.auditLog.create({data:{userId:user.id,userName:user.name+' ('+user.role+')',module:'Progress note',action:action==='void'?'Progress note voided':'Progress note corrected',record:note.encounter.registry+' · '+note.id,oldValue:'Previous signed version retained in note history',newValue:'Reason: '+data.reason,time:clinicDate()+' · '+clinicTime(),branch:note.branch,device:req.userAgent}})
+    return noteClient(await tx.progressNote.findUniqueOrThrow({where:{id:note.id}}))
+  })}catch(error){const message=error instanceof Error?error.message:'';if(message.startsWith('The saved signature')||message.startsWith('The selected'))return res.status(409).json({error:message});throw error}
+  if(!result)return res.status(409).json({error:'This note changed. Reload before trying again.'})
+  return res.json(result)
 })
 
 const SERVICE_PRICES: Record<string, number> = {

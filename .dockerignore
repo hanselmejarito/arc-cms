@@ -8,3 +8,7 @@ server/.env
 *.log
 .cursor
 agent-transcripts
+tmp
+*.dump
+*.backup
+*.sql.gz

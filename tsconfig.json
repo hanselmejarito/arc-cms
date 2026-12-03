@@ -40,6 +40,8 @@
   "exclude": [
     "node_modules",
     "server",
-    "dist"
+    "dist",
+    "tmp",
+    "output"
   ]
 }

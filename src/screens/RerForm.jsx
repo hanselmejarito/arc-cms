@@ -238,7 +238,7 @@ function soapPages(notes){
 }
 
 export function AdmissionSheet({e,p,notes=[],doses=[]}){
- const visitNotes=(notes||[]).filter(n=>!n.encounterId||n.encounterId===e.id).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.id).localeCompare(String(b.id)))
+ const visitNotes=(notes||[]).filter(n=>!n.voidedAt&&(!n.encounterId||n.encounterId===e.id)).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.id).localeCompare(String(b.id)))
  return <div className="admission-sheet">
   <RerSheet e={e} p={p} doses={doses}/>
   {soapPages(visitNotes).map((page,i)=>
@@ -353,7 +353,10 @@ export function RerSheet({e,p,doses}){
      {ttEntries.map((entry,i)=>{const tt=entry.value;return <div className="arc-indent" key={i}>
       {entry.branch&&e.referralProgress&&<p>Branch: <b>{entry.branch}</b></p>}
       <p>Date: <u>{slash(tt.date)}</u> Time: <u>{tt.time||''}</u></p>
-      <p>Refused: <Box on={!!tt.refused}/> With Previous <Box on={!!tt.withPrevious}/></p>
+      <p>With Previous <Box on={!!tt.withPrevious}/></p>
+      {tt.withPrevious&&tt.previousRemarks&&<p>Previous TT remarks: {tt.previousRemarks}</p>}
+      <p>Refused: {tt.refused?(tt.refusalReason||'Not provided'):<Box on={false}/>}</p>
+      {tt.refused&&tt.refusalSignature&&<div className="arc-refusal-sign"><ClearPrintSignature src={tt.refusalSignature} alt="Patient or guardian signature for TT refusal" strengthen/><span>{tt.refusalSigner} · {tt.refusalSignedAt?new Date(tt.refusalSignedAt).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'}):''}</span></div>}
      </div>})}
     </div>
     <div className="arc-panel">
@@ -365,7 +368,8 @@ export function RerSheet({e,p,doses}){
        <p>Time of Skin Test: <u>{er.skinTime||''}</u></p>
        <p>Result of ST: <u>{er.skinResult||''}</u> Weight: <u>{er.weight||''}</u></p>
        <p>Infiltration: <YN v={er.infiltration}/> ML used: <u>{er.ml||''}</u> ml</p>
-       <p>Refused: <Box on={!!er.refused}/></p>
+       <p>Refused: {er.refused?(er.refusalReason||'Not provided'):<Box on={false}/>}</p>
+       {er.refused&&er.refusalSignature&&<div className="arc-refusal-sign"><ClearPrintSignature src={er.refusalSignature} alt="Patient or guardian signature for ERIG refusal" strengthen/><span>{er.refusalSigner} · {er.refusalSignedAt?new Date(er.refusalSignedAt).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'}):''}</span></div>}
       </div>
      </div>})}
     </div>

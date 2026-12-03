@@ -9,7 +9,7 @@ export const NURSE_ROLE = 'Nurse'
 export const HIGH_RISK_SITES = new Set(['Head', 'Hand', 'Foot'])
 export const BRANCH_CODES: Record<string, string> = {
   Guimba: 'GUI', Baloc: 'BAL', Talavera: 'TAV', Cabanatuan: 'CAB', Palayan: 'PAL',
-  Laur: 'LAU', Paniqui: 'PAN', Rizal: 'RIZ', Talugtug: 'TLG', Gapan: 'GAP', Muñoz: 'MUN', Cuyapo: 'CUY'
+  Laur: 'LAU', Paniqui: 'PAN', Rizal: 'RIZ', Talugtug: 'TLG', Gapan: 'GAP', Muñoz: 'MUN', Cuyapo: 'CUY', Bongabon: 'BON'
 }
 
 export const PAGE_ACCESS: Record<string, string[]> = {

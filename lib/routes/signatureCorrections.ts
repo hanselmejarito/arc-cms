@@ -55,6 +55,7 @@ signatureCorrectionsRouter.post('/signature-corrections/:kind/:id', async (req, 
   catch { return res.status(400).json({ error: 'Choose a valid signature image.' }) }
   if (!signature) return res.status(400).json({ error: 'A replacement signature is required.' })
   const e = found.encounter, n = found.note
+  if (n?.voidedAt) return res.status(409).json({ error: 'A voided progress note cannot be changed.' })
   const previousImage = kind === 'patient' ? e.consentSignature : kind === 'doctor' ? e.doctorSignature : n?.signature
   if (!previousImage) return res.status(409).json({ error: 'There is no saved signature to replace.' })
   if (previousImage !== parsed.data.expectedImage) return res.status(409).json({ error: 'The signature changed. Reload the record before trying again.' })
@@ -69,7 +70,7 @@ signatureCorrectionsRouter.post('/signature-corrections/:kind/:id', async (req, 
       ? await tx.encounter.updateMany({ where: { id, consentSignature: previousImage }, data: { consentSignature: signature!.image, consentBy: parsed.data.signer, consentSignedAt: now, consentRecordedBy: user.id, consent: true } })
       : kind === 'doctor'
         ? await tx.encounter.updateMany({ where: { id, doctorSignature: previousImage }, data: { doctorSignature: signature!.image, doctor: parsed.data.signer, doctorSignatureMethod: signature!.method, doctorSignedAt: now, doctorRecordedBy: user.id } })
-        : await tx.progressNote.updateMany({ where: { id, signature: previousImage }, data: { signature: signature!.image, staff: parsed.data.signer, signatureMethod: signature!.method, signedAt: now, recordedBy: user.id } })
+        : await tx.progressNote.updateMany({ where: { id, signature: previousImage, voidedAt: null, revision: n!.revision }, data: { signature: signature!.image, staff: parsed.data.signer, signatureMethod: signature!.method, signedAt: now, recordedBy: user.id, revision: { increment: 1 } } })
     if (!updated.count) return null
     await tx.signatureCorrection.create({ data: {
       kind, recordId: id, encounterId: e.id, previousImage, previousSigner, previousMethod: previousMethod || null,

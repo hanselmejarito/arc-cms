@@ -5,7 +5,12 @@ export function BrandLogo({className='brand-logo',alt,branch}){const lifeMed=isL
 export function PartnerLogo({className='brand-partner'}){return <span className={className}><img src="/lifemed-mark.png" alt="LIFE MED Animal Bite Clinic" className="brand-logo"/></span>}
 
 export function IconButton({icon:Icon,onClick,label,className=''}){return <button className={'icon-button '+className} onClick={onClick} title={label} aria-label={label}><Icon size={18}/></button>}
-export function Button({children,onClick,icon:Icon,variant='primary',type='button',disabled=false,className=''}){return <button type={type} disabled={disabled} onClick={onClick} className={'button '+variant+' '+className}>{Icon&&<Icon size={16}/>}<span>{children}</span></button>}
+export function Button({children,onClick,icon:Icon,variant='primary',type='button',disabled=false,className=''}){
+ const [working,setWorking]=React.useState(false),workingRef=React.useRef(false),mounted=React.useRef(true)
+ React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
+ const click=e=>{if(disabled||workingRef.current||!onClick)return;const result=onClick(e);if(result&&typeof result.then==='function'){workingRef.current=true;setWorking(true);Promise.resolve(result).finally(()=>{workingRef.current=false;if(mounted.current)setWorking(false)})}}
+ return <button type={type} disabled={disabled||working} onClick={click} aria-busy={working||undefined} className={'button '+variant+' '+className}>{working?<span className="button-spinner" aria-hidden="true"/>:Icon&&<Icon size={16}/>}<span>{working?'Working…':children}</span></button>
+}
 export function Card({children,title,action,className=''}){return <section className={'card '+className}>{(title||action)&&<div className="card-header"><h3>{title}</h3>{action}</div>}{children}</section>}
 export function Badge({children,tone}){const value=String(children||'');const t=tone||(/completed|paid|active|accepted|approved|available|on time|accredited/i.test(value)?'green':/pending|upcoming|low|due today|near expiry/i.test(value)?'amber':/missed|rejected|expired|inactive|critical/i.test(value)?'red':'slate');return <span className={'badge '+t}><span className="badge-dot"/>{children}</span>}
 export function StatCard({label,value,change,icon:Icon,tone='teal',onClick}){return <button className="stat-card" onClick={onClick}><div className="stat-top"><span className={'stat-icon '+tone}><Icon size={20}/></span><ArrowUpRight size={16} className="muted"/></div><div className="stat-value">{value}</div><div className="stat-label">{label}</div>{change&&<div className="stat-change">{change}</div>}</button>}

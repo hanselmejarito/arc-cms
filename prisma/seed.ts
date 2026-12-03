@@ -11,14 +11,23 @@ const prisma = new PrismaClient()
 const DEMO_PASSWORD = 'Demo@2026'
 const clinicOnly = process.argv.includes('--clinic')
 const production = process.env.NODE_ENV === 'production'
-const clinicPassword = process.env.SEED_ADMIN_PASSWORD || (production ? '' : 'SUPERADMIN')
+const clinicPassword = process.env.SEED_ADMIN_PASSWORD || ''
 
 type Enc = (typeof encounters)[number]
 
 async function main() {
   if (production && !clinicOnly) throw new Error('Demo records cannot be seeded in production.')
-  if (clinicOnly && ((production && !process.env.SEED_ADMIN_PASSWORD) || (process.env.SEED_ADMIN_PASSWORD && clinicPassword.length < 16))) {
+  if (clinicOnly && clinicPassword.length < 16) {
     throw new Error('Set SEED_ADMIN_PASSWORD to at least 16 characters before seeding this clinic.')
+  }
+  if (!clinicOnly) {
+    for (const key of ['DATABASE_URL', 'DIRECT_URL']) {
+      let host = ''
+      try { host = new URL(process.env[key] || '').hostname } catch {}
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) {
+        throw new Error('Demo seeding is restricted to a local disposable database; check ' + key + '.')
+      }
+    }
   }
   const [existingBranches, existingUsers, existingPatients] = await Promise.all([
     prisma.branch.count(), prisma.user.count(), prisma.patient.count()
@@ -71,6 +80,11 @@ async function main() {
         status: b.status || 'Active'
       }))
     })
+
+    await tx.branchSchedule.create({ data: {
+      branchName: 'Bongabon', effectiveFrom: '0001-01-01', morningStart: '08:00', morningEnd: '17:00',
+      nurseStart: '08:00', nurseEnd: '17:00', nightEnabled: false, nightStart: null, nightEnd: null
+    } })
 
     if (clinicOnly) {
       const passwordHash = clinicPasswordHash

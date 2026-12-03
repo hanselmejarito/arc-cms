@@ -221,6 +221,7 @@ model Dose {
   side         String    @default("")
   brand        String    @default("")
   batch        String    @default("")
+  stockLineId  String?
   route        String    @default("ID")
   advised      String    @default("")
   animalStatus String    @default("Alive")
@@ -235,6 +236,7 @@ model Dose {
   branch       String
   createdAt    DateTime  @default(now())
   @@unique([encounterId, day])
+  @@index([stockLineId])
 }
 
 model ProgressNote {
@@ -255,7 +257,25 @@ model ProgressNote {
   signedAt    DateTime?
   recordedBy  String?
   branch      String
+  revision    Int        @default(0)
+  voidedAt    DateTime?
+  voidReason  String?
+  voidedBy    String?
+  history     ProgressNoteRevision[]
   createdAt   DateTime   @default(now())
+}
+
+model ProgressNoteRevision {
+  id          String       @id @default(cuid())
+  noteId      String
+  note        ProgressNote @relation(fields: [noteId], references: [id])
+  action      String
+  reason      String
+  snapshot    Json
+  actorId     String
+  actorName   String
+  createdAt   DateTime     @default(now())
+  @@index([noteId, createdAt])
 }
 
 model Payment {
@@ -361,6 +381,7 @@ model LedgerRow {
 
 model ReceivedRow {
   id        String @id
+  stockLineId String?
   date      String
   shift     String @default("MS")
   item      String
@@ -371,10 +392,12 @@ model ReceivedRow {
   remaining Int
   total     Int
   @@index([branch, date])
+  @@index([stockLineId])
 }
 
 model Movement {
   id     String @id
+  stockLineId String?
   date   String
   time   String @default("")
   by     String @default("")
@@ -388,6 +411,7 @@ model Movement {
   ref    String @default("")
   reason String @default("")
   @@index([branch, date])
+  @@index([stockLineId])
 }
 
 model FinanceEntry {
@@ -498,6 +522,11 @@ model OvertimeRequest {
   id             String    @id @default(cuid())
   employeeId     String
   date           String
+  shift          String    @default("morning")
+  attendanceId   String    @default("")
+  dutyBranch     String    @default("")
+  clockOutAtRequest String @default("")
+  scheduledEndAtRequest String @default("")
   hours          Float
   reason         String
   status         String    @default("Pending")
@@ -506,7 +535,7 @@ model OvertimeRequest {
   decidedAt      DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
-  @@unique([employeeId, date])
+  @@unique([employeeId, date, shift])
   @@index([employeeId, date])
 }
 
@@ -618,4 +647,27 @@ model OtherTreatmentCounter {
   year Int
   lastSeq Int
   @@id([branch, year])
+}
+
+model AppNotification {
+  id        String   @id @default(cuid())
+  userId    String
+  branch    String
+  category  String
+  title     String
+  detail    String
+  target    String
+  focus     String   @default("")
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId, branch, createdAt])
+  @@index([userId, readAt])
+}
+
+model NotificationSignal {
+  id     String  @id @default(cuid())
+  userId String
+  key    String
+  active Boolean @default(true)
+  @@unique([userId, key])
 }

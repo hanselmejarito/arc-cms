@@ -4,10 +4,10 @@ services:
     container_name: arc-postgres
     environment:
       POSTGRES_USER: arc
-      POSTGRES_PASSWORD: arc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: arc_clinic
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - arc_pg:/var/lib/postgresql/data
     healthcheck:

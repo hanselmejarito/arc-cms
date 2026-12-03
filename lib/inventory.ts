@@ -46,16 +46,17 @@ export function consumeLine(line: InventoryLine | null, uses = 1): { error: stri
   return { line, vials, rest, uses }
 }
 
-export async function fifoLine(tx: Tx, item: string, branch: string, batch?: string) {
+export async function fifoLine(tx: Tx, item: string, branch: string, batch?: string, stockLineId?: string) {
   const rows = await tx.inventoryLine.findMany({
-    where: { item, branch, stock: { gt: 0 }, expiry: { gte: clinicDate() }, ...(batch ? { batch } : {}) }
+    where: { item, branch, stock: { gt: 0 }, expiry: { gte: clinicDate() }, ...(batch ? { batch } : {}), ...(stockLineId ? { id: stockLineId } : {}) }
   })
-  return rows.sort((a, b) => a.expiry.localeCompare(b.expiry))[0] || null
+  if (batch && !stockLineId && rows.length > 1) return null
+  return rows.sort((a, b) => a.expiry.localeCompare(b.expiry) || a.id.localeCompare(b.id))[0] || null
 }
 
-export async function applyConsume(tx: Tx, item: string, branch: string, uses = 1, batch?: string) {
+export async function applyConsume(tx: Tx, item: string, branch: string, uses = 1, batch?: string, stockLineId?: string) {
   await catchUpBranch(tx, branch)
-  const line = await fifoLine(tx, item, branch, batch)
+  const line = await fifoLine(tx, item, branch, batch, stockLineId)
   if (!line) return { error: batch ? 'No usable ' + item + ' batch ' + batch + ' at ' + branch : 'No usable ' + item + ' stock at ' + branch } as const
   const result = consumeLine(line, uses)
   if ('error' in result) return result
@@ -66,8 +67,10 @@ export async function applyConsume(tx: Tx, item: string, branch: string, uses = 
   return { line: updated, vials: result.vials, rest: result.rest, uses }
 }
 
-export async function applyRestore(tx: Tx, item: string, branch: string, batch: string, uses = 1) {
-  const line = await tx.inventoryLine.findFirst({ where: { item, branch, batch } })
+export async function applyRestore(tx: Tx, item: string, branch: string, batch: string, uses = 1, stockLineId?: string) {
+  const matches = await tx.inventoryLine.findMany({ where: { item, branch, batch, ...(stockLineId ? { id: stockLineId } : {}) } })
+  if (matches.length > 1) return { error: 'Original stock line is ambiguous. Ask Admin to review this dose before correcting it.' } as const
+  const line = matches[0]
   if (!line) return { error: 'Cannot reverse stock · batch ' + batch + ' not found at ' + branch } as const
   const capacity = line.usesPerVial || 0
   if (!capacity) {

@@ -128,7 +128,7 @@ otherTreatmentsRouter.post('/other-treatment-visits', requirePage('treatments'),
         if (!visitReference) visitReference = reference
         const treatment = await tx.otherTreatment.create({ data: { reference, visitId: requestId, priceCentavos: item.priceCentavos, patientId, branch, date, service: item.service, status: 'Given', product: line.item, brand: item.brand, batch: line.batch, stockLineId: line.id, stockExpiry: line.expiry, stockQuantity: item.stockQuantity, stockUnit: line.unit, administeredBy: item.administeredBy, administeredAt, remarks: item.remarks, createdById: user.id }, include: includes })
         const updated = await tx.inventoryLine.findUniqueOrThrow({ where: { id: line.id } })
-        const movement = await tx.movement.create({ data: { id: 'OTM-' + randomUUID(), date, time: stamp(), by: user.name, shift: updated.shift, item: line.item, branch, type: 'Stock Out · treatment', qty: -item.stockQuantity, batch: line.batch, ref: visitReference, reason: 'Other treatment administered' } })
+        const movement = await tx.movement.create({ data: { id: 'OTM-' + randomUUID(), stockLineId: line.id, date, time: stamp(), by: user.name, shift: updated.shift, item: line.item, branch, type: 'Stock Out · treatment', qty: -item.stockQuantity, batch: line.batch, ref: visitReference, reason: 'Other treatment administered' } })
         await safeAudit(tx, req, 'Other treatment given', reference, branch, line.item + ' · ' + item.stockQuantity + ' ' + line.unit)
         treatments.push(treatment); lines.push(updated); movements.push(movement)
       }
@@ -161,7 +161,7 @@ otherTreatmentsRouter.post('/other-treatments/:id/give', requirePage('treatments
       const consumed = await tx.inventoryLine.updateMany({ where: { id: line.id, stock: { gte: parsed.data.stockQuantity }, expiry: { gte: clinicDate() } }, data: { stock: { decrement: parsed.data.stockQuantity }, used: { increment: parsed.data.stockQuantity } } })
       if (!consumed.count) throw new Error('Insufficient usable stock. Reload and try again.')
       const updatedLine = await tx.inventoryLine.findUniqueOrThrow({ where: { id: line.id } })
-      const movement = await tx.movement.create({ data: { id: 'OTM-' + randomUUID(), date: clinicDate(), time: stamp(), by: req.user!.name, shift: updatedLine.shift, item: line.item, branch: line.branch, type: 'Stock Out · treatment', qty: -parsed.data.stockQuantity, batch: line.batch, ref: row.reference, reason: 'Other treatment administered' } })
+      const movement = await tx.movement.create({ data: { id: 'OTM-' + randomUUID(), stockLineId: line.id, date: clinicDate(), time: stamp(), by: req.user!.name, shift: updatedLine.shift, item: line.item, branch: line.branch, type: 'Stock Out · treatment', qty: -parsed.data.stockQuantity, batch: line.batch, ref: row.reference, reason: 'Other treatment administered' } })
       await safeAudit(tx, req, 'Other treatment given', row.reference, row.branch, line.item + ' · ' + parsed.data.stockQuantity + ' ' + line.unit)
       return { treatment: await tx.otherTreatment.findUniqueOrThrow({ where: { id: row.id }, include: includes }), line: updatedLine, movement }
     })

@@ -6,12 +6,14 @@ import { clinicalRouter } from './routes/clinical.js'
 import { opsRouter } from './routes/ops.js'
 import { signatureCorrectionsRouter } from './routes/signatureCorrections.js'
 import { otherTreatmentsRouter } from './routes/otherTreatments.js'
+import { notificationsRouter } from './routes/notifications.js'
 
 const mounted: { prefix: string; routes: Route[] }[] = [
   { prefix: '/api/auth', routes: authRouter.routes },
   { prefix: '/api', routes: clinicalRouter.routes },
   { prefix: '/api', routes: signatureCorrectionsRouter.routes },
   { prefix: '/api', routes: otherTreatmentsRouter.routes },
+  { prefix: '/api', routes: notificationsRouter.routes },
   { prefix: '/api', routes: opsRouter.routes }
 ]
 
@@ -36,6 +38,16 @@ export async function dispatch(request: NextRequest) {
   }
   if (!hit) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+    const allowedOrigins = [process.env.CLIENT_ORIGIN, process.env.VERCEL_URL ? 'https://' + process.env.VERCEL_URL : undefined]
+      .filter((value): value is string => !!value)
+      .map(value => { try { return new URL(value).origin } catch { return '' } })
+    const origin = request.headers.get('origin')
+    if (!origin || !allowedOrigins.includes(origin) || request.headers.get('x-arc-request') !== '1') {
+      return NextResponse.json({ error: 'Request origin is not allowed' }, { status: 403 })
+    }
+  }
+
   let body: Record<string, unknown> = {}
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     body = await request.json().catch(() => ({}))
@@ -52,7 +64,7 @@ export async function dispatch(request: NextRequest) {
     user: session?.user,
     sessionId: session?.id,
     userAgent,
-    get: (name) => (name.toLowerCase() === 'user-agent' ? userAgent : '')
+    get: (name) => name.toLowerCase() === 'user-agent' ? userAgent : name.toLowerCase() === 'x-vercel-forwarded-for' ? (request.headers.get('x-vercel-forwarded-for') || '') : ''
   }
 
   if (hit.route.guard.auth) {

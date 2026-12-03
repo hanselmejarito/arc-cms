@@ -22,8 +22,8 @@ export const inPeriod=(d,f)=>!d?false:f.mode==='Daily'?d===f.date:f.mode==='Mont
 export const periodLabel=f=>f.mode==='Daily'?fmt(f.date):f.mode==='Monthly'?new Date(f.month+'-01T00:00:00Z').toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'}):f.mode==='Quarterly'?f.quarter.replace('-',' '):f.mode==='Annual'?f.year:(f.from?fmt(f.from):'Start')+' – '+(f.to?fmt(f.to):'Today')
 export const defaultPeriod=(mode='Monthly')=>({mode,date:today,month:today.slice(0,7),quarter:quarterOf(today),year:today.slice(0,4),from:'2026-09-01',to:today})
 
-export const branches=['All branches','Guimba','Baloc','Talavera','Cabanatuan','Palayan','Laur','Paniqui','Rizal','Talugtug','Gapan','Muñoz','Cuyapo']
-export const branchCodes={Guimba:'GUI',Baloc:'BAL',Talavera:'TAV',Cabanatuan:'CAB',Palayan:'PAL',Laur:'LAU',Paniqui:'PAN',Rizal:'RIZ',Talugtug:'TLG',Gapan:'GAP',Muñoz:'MUN',Cuyapo:'CUY'}
+export const branches=['All branches','Guimba','Baloc','Talavera','Cabanatuan','Palayan','Laur','Paniqui','Rizal','Talugtug','Gapan','Muñoz','Cuyapo','Bongabon']
+export const branchCodes={Guimba:'GUI',Baloc:'BAL',Talavera:'TAV',Cabanatuan:'CAB',Palayan:'PAL',Laur:'LAU',Paniqui:'PAN',Rizal:'RIZ',Talugtug:'TLG',Gapan:'GAP',Muñoz:'MUN',Cuyapo:'CUY',Bongabon:'BON'}
 export const nextRegistryFor=(encs,branch,date=today)=>{const yy=date.slice(2,4),code=branchCodes[branch],prefix=`ARC${code}-${yy}-`,n=Math.max(0,...encs.filter(e=>e.branch===branch&&e.registry?.startsWith(prefix)).map(e=>Number(e.registry.slice(prefix.length))||0));return prefix+pad(n+1,4)}
 export const branchMaster=[
 {name:'Guimba',address:'JB Lacson Bldg, Parairo Street, Cor. Saranay District, Guimba, Nueva Ecija',contact:'0946 945 1531',hours:'Daily 7AM–11PM',accreditation:'Accredited',night:true,main:true},
@@ -37,7 +37,8 @@ export const branchMaster=[
 {name:'Talugtug',address:'Zone 5, Talugtug, Nueva Ecija',contact:'0975 784 5887',hours:'Daily 8AM–5PM',accreditation:'Not accredited',night:false},
 {name:'Gapan',address:'Gapan City, Nueva Ecija',contact:'0915 754 1632',hours:'Daily 8AM–5PM',accreditation:'Not accredited',night:false},
 {name:'Muñoz',address:'2/F Drawwing Bldg, D. Delos Santos St., Poblacion East, Science City of Muñoz, Nueva Ecija',contact:'0953 105 8993',hours:'Daily 8AM–6PM',accreditation:'Accredited',night:false},
-{name:'Cuyapo',address:'Cuyapo, Nueva Ecija',contact:'—',hours:'Daily 8AM–5PM',accreditation:'Not accredited',night:false}
+{name:'Cuyapo',address:'Cuyapo, Nueva Ecija',contact:'—',hours:'Daily 8AM–5PM',accreditation:'Not accredited',night:false},
+{name:'Bongabon',address:'Aurora Road, Sinipit, Bongabon, Nueva Ecija',contact:'0995 515 6702',hours:'8AM–5PM',accreditation:'Not accredited',night:false}
 ].map(b=>({status:'Active',morning:true,...b}))
 export const isAccredited=b=>branchMaster.find(x=>x.name===b)?.accreditation==='Accredited'
 export const roles=['Superadmin','Admin','Nurse','PhilHealth Officer','Secretary']
@@ -46,7 +47,7 @@ export const noClockRoles=['Superadmin']
 export const staffRoles=['Admin','Nurse','PhilHealth Officer','Secretary']
 
 // DOH Animal Bite and Rabies Report: patient residence locations and population reference
-export const municipalities=[['Guimba',128676],['Cuyapo',68108],['Talugtug',25249],['Licab',29678],['Quezon',42841],['Nampicuan',14471],['Cabanatuan',339598],['Muñoz',84714],['Tarlac',null],['Sto. Domingo',61918],['Talavera',136125],['Aliaga',72202],['Rizal',70305],['Zaragoza',null]]
+export const municipalities=[['Guimba',128676],['Cuyapo',68108],['Talugtug',25249],['Licab',29678],['Quezon',42841],['Nampicuan',14471],['Cabanatuan',339598],['Muñoz',84714],['Tarlac',null],['Sto. Domingo',61918],['Talavera',136125],['Aliaga',72202],['Rizal',70305],['Zaragoza',null],['Bongabon',null]]
 
 export const protocols={ID:{label:'Intradermal (ID)',route:'ID',days:[['D0',0],['D3',3],['D7',7],['D28',28]]},IM:{label:'Intramuscular (IM)',route:'IM',days:[['D0',0],['D3',3],['D7',7],['D14',14],['D28',28]]},BOOSTER:{label:'Booster',route:'ID',days:[['D0',0],['D3',3]]},PREEXP:{label:'Pre-exposure (PrEP)',route:'ID',days:[['D0',0],['D7',7],['D21',28]]}}
 export const vaccineBrands={PCEC:['ChiroRab','VaxiRab N'],PVRV:['Bioshoot','Speeda','Abhayrab']}
@@ -279,6 +280,14 @@ export function buildPayPeriods(asOf=today,count=6){
 }
 export const payPeriods=buildPayPeriods()
 export function mergeAttendanceByDate(rows){const by={};for(const r of rows||[]){const cur=by[r.date];if(!cur){by[r.date]={...r};continue}const inA=toMins(cur.in),inB=toMins(r.in),outA=toMins(cur.out),outB=toMins(r.out);by[r.date]={...cur,in:inA==null?r.in:(inB!=null&&inB<inA?r.in:cur.in),out:outB==null?cur.out:(outA==null||outB>outA?r.out:cur.out)}}return Object.values(by)}
+// Apply the updated break-review policy prospectively so historical payroll stays stable.
+export const AUTO_BREAK_REVIEW_FROM = '2026-12-03'
+export function automaticMealBreak(clockIn,clockOut){
+ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(clockIn||'')||!/^([01]\d|2[0-3]):[0-5]\d$/.test(clockOut||''))return null
+ const start=toMins(clockIn),end=toMins(clockOut)
+ if(start==null||end==null||!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return null
+ return Math.max(0,Math.min(end,780)-Math.max(start,720))
+}
 export function periodInputsFromAttendance(e,periodId,attendance=[],users=[],overtimeRequests=[],branchConfig){
  const p=payPeriods.find(x=>x.id===periodId),ids=new Set((users||[]).filter(u=>(u.employeeId||u.employee)===e.id).map(u=>u.id))
  const rows=mergeAttendanceByDate((attendance||[]).filter(a=>{if(p&&((p.from&&a.date<p.from)||(p.to&&a.date>p.to)))return false;return a.employeeId===e.id||(ids.size&&ids.has(a.userId))}))
@@ -296,7 +305,7 @@ export function periodInputsFromAttendance(e,periodId,attendance=[],users=[],ove
     if(win.configured){const scheduled=toMins(win.end)-toMins(win.start)-60;if(scheduled!==480&&!(isNew(r)&&scheduled===540))needsReview.push(r.date+' (schedule policy)')}
     const calc=previewShift({shift:'morning',scheduledStart:win.start,scheduledEnd:win.end,clockIn:r.in,clockOut:r.out,...(r.reviewedBreakMinutes==null?{}:{reviewedBreakMinutes:r.reviewedBreakMinutes})})
     const partial=(r.date>='2026-11-17'?rawLate>20:rawLate>0)||toMins(r.out)<toMins(win.end)
-    if(partial&&r.reviewedBreakMinutes==null)needsReview.push(r.date)
+    if(r.date<AUTO_BREAK_REVIEW_FROM&&partial&&r.reviewedBreakMinutes==null)needsReview.push(r.date)
     else if(isNew(r))scheduledOtMinutes+=calc.scheduledOvertimeMinutes
     else if(calc.scheduledOvertimeMinutes>0)needsReview.push(r.date+' (extra work review)')
     const scheduledWork=Math.max(0,Math.min(toMins(r.out),toMins(win.end))-toMins(r.in)-calc.mealMinutes)
@@ -309,7 +318,7 @@ export function periodInputsFromAttendance(e,periodId,attendance=[],users=[],ove
   }
   if(r.nightIn){
    if(!r.nightOut){needsReview.push(r.date+' (night)')}else{
-    try{const nw=dutyHours(r.roleAtNight||e.role,'Night Shift',r.nightBranch||r.branch||e.branch,r.date,branchConfig);if(nw.enabled===false)throw Error('Night duty disabled');if(overtimeRoom(r.roleAtNight||e.role,'Night Shift',r.nightOut,r.nightBranch||r.branch||e.branch,r.date,branchConfig)>0)needsReview.push(r.date+' (night overtime)');const n=previewNightPay({dailyRateCentavos:70000,clockIn:r.nightIn,clockOut:r.nightOut,nightDifferentialRate:0,scheduledStart:nw.start,scheduledEnd:nw.end});const rawNightLate=Math.max(0,Math.min(420,toMins(r.nightIn)-toMins(nw.start)));nightShiftDays++;nightShiftMinutes+=n.nightMinutes;nightLate+=Math.max(0,rawNightLate-(r.date>='2026-11-15'?20:0));nightUndertime+=Math.max(0,n.missedMinutes-rawNightLate)}catch{needsReview.push(r.date+' (night)')}
+    try{const nw=dutyHours(r.roleAtNight||e.role,'Night Shift',r.nightBranch||r.branch||e.branch,r.date,branchConfig);if(nw.enabled===false)throw Error('Night duty disabled');if(overtimeRoom(r.roleAtNight||e.role,'Night Shift',r.nightOut,r.nightBranch||r.branch||e.branch,r.date,branchConfig)>0){const request=(overtimeRequests||[]).find(x=>x.employeeId===e.id&&x.date===r.date&&x.shift==='night'&&x.attendanceId===r.id&&x.dutyBranch===(r.nightBranch||r.branch)&&x.clockOutAtRequest===r.nightOut&&x.scheduledEndAtRequest===nw.end);if(!request||!['Approved','Rejected'].includes(request.status))needsReview.push(r.date+' (night overtime)')}const n=previewNightPay({dailyRateCentavos:70000,clockIn:r.nightIn,clockOut:r.nightOut,nightDifferentialRate:0,scheduledStart:nw.start,scheduledEnd:nw.end});const rawNightLate=Math.max(0,Math.min(420,toMins(r.nightIn)-toMins(nw.start)));nightShiftDays++;nightShiftMinutes+=n.nightMinutes;nightLate+=Math.max(0,rawNightLate-(r.date>='2026-11-15'?20:0));nightUndertime+=Math.max(0,n.missedMinutes-rawNightLate)}catch{needsReview.push(r.date+' (night)')}
    }
   }
   if(r.date>='2026-11-14'){
@@ -318,9 +327,23 @@ export function periodInputsFromAttendance(e,periodId,attendance=[],users=[],ove
   }
  }
  const worked=new Set(rows.filter(r=>r.in||r.nightIn).map(r=>r.date)),holidayRegular=(p?.holidays||[]).filter(h=>h[2]!=='Special'&&worked.has(h[0])).length,holidaySpecial=(p?.holidays||[]).filter(h=>h[2]==='Special'&&worked.has(h[0])).length
- const approved=(overtimeRequests||[]).filter(r=>r.employeeId===e.id&&r.status==='Approved'&&(!p||(r.date>=p.from&&r.date<=p.to))).reduce((sum,r)=>{const row=rows.find(x=>x.date===r.date);return sum+(row&&(isNew(row)||branchConfig)?Math.min(Number(r.hours)||0,overtimeRoom(row.roleAtMorning||e.role,'Morning Shift',row.out,row.branch||e.branch,row.date,branchConfig)):(Number(r.hours)||0))},0)
+ const approvedRequests=(overtimeRequests||[]).filter(r=>r.employeeId===e.id&&r.status==='Approved'&&(!p||(r.date>=p.from&&r.date<=p.to)))
+ const eligibleRequestHours=(request)=>{
+  const row=rows.find(x=>x.date===request.date)
+  if(!row)return request.shift==='night'?0:(Number(request.hours)||0)
+  if(request.shift==='night'){
+   if(!row.nightIn||!row.nightOut)return 0
+   const dutyBranch=row.nightBranch||row.branch,win=dutyHours(row.roleAtNight||e.role,'Night Shift',dutyBranch,row.date,branchConfig)
+   if(request.attendanceId!==row.id||request.dutyBranch!==dutyBranch||request.clockOutAtRequest!==row.nightOut||request.scheduledEndAtRequest!==win.end)return 0
+   return Math.min(Number(request.hours)||0,overtimeRoom(row.roleAtNight||e.role,'Night Shift',row.nightOut,dutyBranch,row.date,branchConfig))
+  }
+  if(!row.in||!row.out)return 0
+  return (isNew(row)||branchConfig)?Math.min(Number(request.hours)||0,overtimeRoom(row.roleAtMorning||e.role,'Morning Shift',row.out,row.branch||e.branch,row.date,branchConfig)):(Number(request.hours)||0)
+ }
+ const approved=approvedRequests.reduce((sum,request)=>sum+eligibleRequestHours(request),0)
+ const nightOt=Number(approvedRequests.filter(request=>request.shift==='night').reduce((sum,request)=>sum+eligibleRequestHours(request),0).toFixed(4))
  const otHours=Number((approved+scheduledOtMinutes/60).toFixed(4))
- return {days:rows.filter(r=>r.in).length,calendarDays:worked.size,nightShiftDays,nightLate,nightUndertime,nightShiftMinutes,late,undertime,shiftBasisLate,shiftBasisUndertime,shiftBasisNightLate,shiftBasisNightUndertime,shiftBasisLegacyNightHours:Number(shiftBasisLegacyNightHours.toFixed(2)),hasShiftBasisAttendance:rows.some(r=>r.date>='2026-11-14'),ot:otHours,scheduledOt:Number((scheduledOtMinutes/60).toFixed(2)),needsReview:[...new Set(needsReview)],otApproved:otHours>0,night:Number(night.toFixed(2)),holiday:holidayRegular,holidayRegular,holidaySpecial,holidayType:'Regular',other:0,source:'attendance'}
+ return {days:rows.filter(r=>r.in).length,calendarDays:worked.size,nightShiftDays,nightLate,nightUndertime,nightShiftMinutes,late,undertime,shiftBasisLate,shiftBasisUndertime,shiftBasisNightLate,shiftBasisNightUndertime,shiftBasisLegacyNightHours:Number(shiftBasisLegacyNightHours.toFixed(2)),hasShiftBasisAttendance:rows.some(r=>r.date>='2026-11-14'),ot:otHours,nightOt,scheduledOt:Number((scheduledOtMinutes/60).toFixed(2)),needsReview:[...new Set(needsReview)],otApproved:otHours>0,night:Number(night.toFixed(2)),holiday:holidayRegular,holidayRegular,holidaySpecial,holidayType:'Regular',other:0,source:'attendance'}
 }
 export const periodInputs=(e,periodId,attendance,users)=>periodInputsFromAttendance(e,periodId,attendance,users)
 const shiftDays=['2026-09-28','2026-09-29','2026-09-30','2026-10-01','2026-10-02','2026-10-03','2026-10-05','2026-10-06','2026-10-07']

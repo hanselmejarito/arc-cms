@@ -20,7 +20,7 @@ export function branchPayrollRows({employee,periodId,attendance,users,overtimeRe
   if (homeBranchSnapshot && homeBranchSnapshot !== homeBranch) return {needsReview:true,reason:'The recorded home branch differs from the duty snapshot.',rows:[]}
   const duties=dutyBranches.map(branch=>{
     const rows=attendanceForBranch(records,branch)
-    const dates=new Set(rows.filter(r=>r.in).map(r=>r.date))
+    const dates=new Set(rows.filter(r=>r.in||r.nightIn).map(r=>r.date))
     const requests=(overtimeRequests||[]).filter(r=>r.employeeId===employee.id&&dates.has(r.date))
     const auto=periodInputsFromAttendance(employee,periodId,rows,users,requests,branchMaster)
     const pay=calculate({...employee,branch,officer:false,benefits:false},{...auto,holiday:0,holidayRegular:0,holidaySpecial:0,obCount:0,other:0},{},1,branchMaster,{payday:period.half})

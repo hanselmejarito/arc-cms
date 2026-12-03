@@ -121,7 +121,7 @@ export function PayrollPage({
     ['Other approved deductions', c.other, 'minus']
   ]
   const savePay = async () => {
-    if (current.auto.needsReview?.length) { notify('Review attendance breaks before updating payroll', 'error'); return }
+    if (current.auto.needsReview?.length) { notify('Review attendance exceptions before updating payroll', 'error'); return }
     if (!payReason) { notify('Reason is required to update payroll'); return }
     try {
       const saved = await savePayrollInputApi({
@@ -247,12 +247,13 @@ export function PayrollPage({
           { label: 'DATE', render: r => fmt(r.date) },
           { label: 'EMPLOYEE', render: r => r.name },
           { label: 'BRANCH', key: 'branch' },
+          { label: 'SHIFT', render: r => r.shift === 'night' ? 'Night' : 'Morning' },
           { label: 'HOURS', key: 'hours' },
           { label: 'REASON', key: 'reason' },
           { label: 'STATUS', render: r => <Badge>{r.status}</Badge> },
           { label: 'DECISION', render: r => r.decisionReason || '—' },
-          { label: '', render: r => admin && r.employeeId !== employeeId ? <span className="row-actions"><button className="table-link" onClick={() => setDecision({ id: r.id, status: 'Approved', name: r.name, reason: '' })}>Approve</button><button className="table-link" onClick={() => setDecision({ id: r.id, status: 'Rejected', name: r.name, reason: '' })}>Reject</button></span> : <span className="block-sub">{r.employeeId === employeeId ? 'Own request' : ''}</span> }
-        ]} rows={(overtimeRequests || []).filter(r => r.date >= P.from && r.date <= P.to).map(r => { const emp = employees.find(e => e.id === r.employeeId) || {}; const duty=temporaryBranchEnabled?attendance.find(a=>a.date===r.date&&(a.employeeId===r.employeeId||employeeByUser.get(a.userId)===r.employeeId)&&a.in):null; return { ...r, name: emp.name || r.employeeId, branch: duty?.branch || emp.branch || '—' } }).filter(r => branch === 'All branches' || r.branch === branch)} empty="No overtime filed for this cutoff." />
+          { label: '', render: r => admin && r.employeeId !== employeeId && r.status === 'Pending' ? <span className="row-actions"><button className="table-link" onClick={() => setDecision({ id: r.id, status: 'Approved', name: r.name, reason: '' })}>Approve</button><button className="table-link" onClick={() => setDecision({ id: r.id, status: 'Rejected', name: r.name, reason: '' })}>Reject</button></span> : <span className="block-sub">{r.employeeId === employeeId ? 'Own request' : ''}</span> }
+        ]} rows={(overtimeRequests || []).filter(r => r.date >= P.from && r.date <= P.to).map(r => { const emp = employees.find(e => e.id === r.employeeId) || {}; const duty=temporaryBranchEnabled?attendance.find(a=>a.date===r.date&&(a.employeeId===r.employeeId||employeeByUser.get(a.userId)===r.employeeId)&&(r.shift==='night'?a.nightIn:a.in)):null; return { ...r, name: emp.name || r.employeeId, branch: r.dutyBranch || (r.shift==='night'?(duty?.nightBranch||duty?.branch):duty?.branch) || emp.branch || '—' } }).filter(r => branch === 'All branches' || r.branch === branch)} empty="No overtime filed for this cutoff." />
       </Card>}
       {tab === 'Payroll history' && <Card title="Payroll history">
         <Table columns={[
@@ -318,7 +319,7 @@ export function PayslipsPage({
         </div>
         <div className="payslip-net"><span>NET PAY</span><strong>{money(c.net)}</strong></div>
         {listAll && <EmployerBox c={c} />}
-        <p className="payslip-screen-note">{current.stored ? 'Updated by Admin · ' + (current.reason || '') : 'Auto from Time In / Time Out'}. Scheduled OT and approved post-shift overtime use daily rate ÷ 8 × 1.25.</p>
+        <p className="payslip-screen-note">{current.stored ? 'Updated by Admin · ' + (current.reason || '') : 'Auto from Time In / Time Out'}. Scheduled OT and approved post-shift overtime use daily rate ÷ 8 × 1.25. Approved night OT also adds 10% of its overtime pay as night differential.</p>
       </div>})}
     </>
   )

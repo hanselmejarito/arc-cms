@@ -127,6 +127,7 @@ export function doseClient(d: Dose) {
     side: d.side,
     brand: d.brand,
     batch: d.batch,
+    stockLineId: d.stockLineId,
     route: d.route,
     advised: d.advised,
     animalStatus: d.animalStatus,
@@ -157,7 +158,11 @@ export function noteClient(n: ProgressNote) {
     signatureMethod: n.signatureMethod,
     signedAt: n.signedAt,
     recordedBy: n.recordedBy,
-    branch: n.branch
+    branch: n.branch,
+    revision: n.revision,
+    voidedAt: n.voidedAt,
+    voidReason: n.voidReason,
+    voidedBy: n.voidedBy
   }
 }
 
@@ -336,11 +341,12 @@ export function employeeClient(x: Employee & { users?: Pick<User, 'email'>[], pa
   }
 }
 
-export function overtimeRequestClient(x: { id: string, employeeId: string, date: string, hours: number, reason: string, status: string, decisionReason: string, by: string, decidedAt: Date | null, createdAt: Date, updatedAt: Date }) {
+export function overtimeRequestClient(x: { id: string, employeeId: string, date: string, shift: string, attendanceId: string, dutyBranch: string, clockOutAtRequest: string, scheduledEndAtRequest: string, hours: number, reason: string, status: string, decisionReason: string, by: string, decidedAt: Date | null, createdAt: Date, updatedAt: Date }) {
   return {
     id: x.id,
     employeeId: x.employeeId,
     date: x.date,
+    shift: x.shift, attendanceId: x.attendanceId, dutyBranch: x.dutyBranch, clockOutAtRequest: x.clockOutAtRequest, scheduledEndAtRequest: x.scheduledEndAtRequest,
     hours: x.hours,
     reason: x.reason,
     status: x.status,

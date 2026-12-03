@@ -34,7 +34,7 @@ export default function SignatureCorrection({ kind, recordId, currentImage, curr
   return <>
     <div className="signature-actions">
       <Button variant="secondary" icon={Pencil} onClick={() => {setSigner(currentSigner || '');setImage('');setMethod('');setReason('');setError('');setOpen(true)}}>Replace signature</Button>
-      <Button variant="secondary" icon={History} onClick={loadHistory}>View history</Button>
+      <Button variant="secondary" icon={History} onClick={loadHistory}>{kind === 'note' ? 'Signature history' : 'View history'}</Button>
     </div>
     {open && <Modal title="Replace signature" width="wide" onClose={() => !loading && setOpen(false)} footer={<><Button variant="secondary" disabled={loading} onClick={() => setOpen(false)}>Cancel</Button><Button disabled={loading} onClick={save}>Save correction</Button></>}>
       <p className="card-note">The previous signature will be retained in history. The replacement will appear on the printed record.</p>

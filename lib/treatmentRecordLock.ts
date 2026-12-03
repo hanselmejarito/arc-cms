@@ -1,6 +1,6 @@
 export const treatmentFields = {
-  tt: ['given', 'date', 'time', 'refused', 'withPrevious'],
-  erig: ['brand', 'date', 'skinTime', 'skinResult', 'weight', 'infiltration', 'ml', 'refused']
+  tt: ['given', 'date', 'time', 'refused', 'withPrevious', 'previousRemarks', 'refusalReason'],
+  erig: ['brand', 'date', 'skinTime', 'skinResult', 'weight', 'infiltration', 'ml', 'refused', 'refusalReason']
 } as const
 export type TreatmentKind = keyof typeof treatmentFields
 export function treatmentSnapshot(kind: TreatmentKind, value: unknown): Record<string, unknown> {

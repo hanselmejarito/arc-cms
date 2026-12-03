@@ -1,3 +1,5 @@
+import StockBatchField from '../StockBatchField'
+import { useLocalDraft, DraftNotice } from '../localDraft'
 import React from 'react'
 import { createPortal } from 'react-dom'
 import { Plus, Syringe, CreditCard, X, ChevronDown } from 'lucide-react'
@@ -112,13 +114,16 @@ export function OtherTreatmentHistory({ patientId, branch }) {
   </Card>
 }
 
-export default function OtherTreatmentsPage({ branch, patientId, patients = [], userName, can, notify, go, setPayments, setInventory, setMovements }) {
+export default function OtherTreatmentsPage({ userId, branch, patientId, patients = [], userName, can, notify, go, setPayments, setInventory, setMovements }) {
   const [rows, setRows] = React.useState([])
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState('')
   const [modal, setModal] = React.useState(null)
   const [patientAttempted, setPatientAttempted] = React.useState(false)
   const [form, setForm] = React.useState(() => blank(branch, patientId, userName))
+  const draftBaseline = { branch: branch === 'All branches' ? '' : branch, patientId: patientId || '', requestId: '', administeredBy: userName || '', items: [{ id: '', service: '', stockLineId: '', stockQuantity: '1', brand: '', remarks: '', price: '' }] }
+  const normalized = modal?.kind === 'create' ? { ...form, requestId: '', items: form.items.map(item => ({ ...item, id: '' })) } : null
+  const treatmentDraft = useLocalDraft([userId, branch, 'other-treatment'], modal?.kind === 'create' ? form : null, draftBaseline, modal?.kind === 'create', !!normalized && JSON.stringify(normalized) !== JSON.stringify(draftBaseline))
   const [stock, setStock] = React.useState([])
   const [stockError, setStockError] = React.useState('')
   const [visitStock, setVisitStock] = React.useState({})
@@ -207,6 +212,7 @@ export default function OtherTreatmentsPage({ branch, patientId, patients = [], 
         return { service: item.service, stockLineId: item.stockLineId, stockQuantity, brand: item.brand, administeredBy: form.administeredBy, remarks: item.remarks, priceCentavos }
       })
       const result = await api('/api/other-treatment-visits', { body: { requestId: form.requestId, patientId: form.patientId, branch: form.branch, items } })
+      treatmentDraft.clear()
       setRows(list => [...result.treatments, ...list.filter(x => !result.treatments.some(t => t.id === x.id))])
       if (setPayments && can('payments') && result.treatments.length && !result.treatments.some(t => t.payment)) { const pending = pendingPaymentRow(result.treatments); setPayments(list => [pending, ...list.filter(p => p.otherTreatmentVisitId !== pending.otherTreatmentVisitId && p.id !== pending.id)]) }
       if (setInventory) setInventory(list => list.map(x => [...result.lines].reverse().find(line => line.id === x.id) || x))
@@ -282,7 +288,7 @@ export default function OtherTreatmentsPage({ branch, patientId, patients = [], 
           <div><small>Remarks</small><strong>{t.remarks || '—'}</strong></div>
         </div></Card>)}
       </>}
-      {modal.kind === 'create' && <><div className="form-grid">
+      {modal.kind === 'create' && <><DraftNotice draft={treatmentDraft} onRestore={d => { if (d) setForm(d) }}/><div className="form-grid">
         <PatientSearch showContact={false} placeholder="Search name, birthday or branch" patients={patients} attempted={patientAttempted} value={form.patientId} onChange={id => setForm(f => ({ ...f, patientId:id }))}/>
         <Field label="Branch" value={form.branch} options={branch === 'All branches' ? branches.slice(1) : [branch]} onChange={e => { setVisitStock({}); setForm({ ...form, branch: e.target.value, items: form.items.map(x => ({ ...x, stockLineId: '' })) }) }} required/>
         <Field label="Administered by" value={form.administeredBy} onChange={e => setForm({ ...form, administeredBy: e.target.value })} required/>
@@ -293,7 +299,7 @@ export default function OtherTreatmentsPage({ branch, patientId, patients = [], 
         <div className="form-grid">
           <Field label="Service" value={item.service} options={services.filter(service => service === item.service || !form.items.some(x => x.service === service)).map(service => [service, serviceLabel(service)])} onChange={e => selectService(item.id, e.target.value)} required/>
           <Field label="Price (PHP)" value={item.price} onChange={e => setItem(item.id, { price: e.target.value })} required/>
-          <Field label="Stock batch" value={item.stockLineId} options={(visitStock[item.service] || []).map(x => [x.id, x.item + ' · ' + x.batch + ' · expires ' + fmt(x.expiry) + ' · ' + x.stock + ' vials'])} onChange={e => setItem(item.id, { stockLineId: e.target.value })} required/>
+          <StockBatchField lines={visitStock[item.service] || []} value={item.stockLineId} onChange={e => setItem(item.id, { stockLineId: e.target.value })} required/>
           <Field label="Product brand (optional)" value={item.brand} onChange={e => setItem(item.id, { brand: e.target.value })}/>
           <Field label="Vials used" type="number" min="1" value={item.stockQuantity} disabled={item.service !== 'ERIG'} onChange={e => setItem(item.id, { stockQuantity: e.target.value })} required/>
         </div>{item.service && form.branch && (visitStockLoading ? <p className="card-note">Loading available stock batches…</p> : !visitStockError && !(visitStock[item.service] || []).length ? <p className="card-note" role="status">No available, unexpired stock batch for {serviceLabel(item.service)} in {form.branch}. Record stock in first or select the correct branch.</p> : null)}<Field label="Remarks" type="textarea" value={item.remarks} onChange={e => setItem(item.id, { remarks: e.target.value })}/></Card>)}
@@ -303,7 +309,7 @@ export default function OtherTreatmentsPage({ branch, patientId, patients = [], 
         {stockError && <p role="alert">{stockError}</p>}
         {!stock.length && !stockError && <p className="card-note">No usable stock batch found. Receive stock first.</p>}
         <div className="form-grid">
-          <Field label="Stock batch" value={form.stockLineId} options={stock.map(x => [x.id, x.item + ' · ' + x.batch + ' · expires ' + fmt(x.expiry) + ' · ' + x.stock + ' vials'])} onChange={e => setForm({ ...form, stockLineId: e.target.value })} required/>
+          <StockBatchField lines={stock} value={form.stockLineId} onChange={e => setForm({ ...form, stockLineId: e.target.value })} required/>
           <Field label="Product brand (optional)" value={form.brand} onChange={e => setForm({ ...form, brand: e.target.value })}/>
           <Field label="Vials used" type="number" min="1" value={form.stockQuantity} disabled={modal.row.service !== 'ERIG'} onChange={e => setForm({ ...form, stockQuantity: e.target.value })} required/>
           <Field label="Administered by" value={form.administeredBy} onChange={e => setForm({ ...form, administeredBy: e.target.value })} required/>
