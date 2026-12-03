@@ -443,26 +443,7 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
         rer: false
       }
     })
-    const payId = await nextPrefixedId(tx, 'Payment', 'PAY-')
-    const payment = await tx.payment.create({
-      data: {
-        id: payId,
-        registry,
-        encounterId: enc.id,
-        patient: patient.name,
-        branch: visit.branch,
-        date: visit.date,
-        service: billing === 'Walk-in' ? 'Not set yet' : 'Anti-rabies vaccine',
-        classification: billing,
-        amount: 0,
-        method: billing === 'PhilHealth' ? 'PhilHealth' : '—',
-        reference: '—',
-        status: billing === 'Walk-in' ? 'Pending' : 'Not billed',
-        remarks: billing === 'PhilHealth' ? '₱0 · PhilHealth' : 'Not yet paid',
-        txn: await issueTxn(tx, visit.branch, visit.date)
-      }
-    })
-    return { patient, enc, payment, billing, registry }
+    return { patient, enc, billing, registry }
   })
 
   await audit(req, {
@@ -476,7 +457,7 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
     continued: false,
     patient: patientClient(result.patient),
     encounter: encounterClient(result.enc),
-    payment: paymentClient(result.payment),
+    payment: null,
     billing: result.billing,
     registry: result.registry
   })
@@ -568,6 +549,14 @@ async function syncRecordedRerBill(tx: Prisma.TransactionClient, enc: Encounter,
   const erig = (enc.erig || {}) as { date?: string; brand?: string; refused?: boolean }
   const sourceTt = (source?.tt || {}) as { given?: boolean }
   const sourceErig = (source?.erig || {}) as { date?: string; brand?: string }
+  // Legacy admission placeholders are not treatment or payment transactions.
+  if ((enc.booster || enc.preExp) && !localDay0) {
+    const placeholders = rows.filter(p => isBoosterVaccineLine(p.service) && Number(p.amount) === 0 && !Number(p.claimValueCentavos || 0) && ['Pending', 'Not billed'].includes(p.status) && (!p.followUpDay || p.followUpDay === 'D0'))
+    if (placeholders.length) {
+      await tx.payment.deleteMany({ where: { id: { in: placeholders.map(p => p.id) }, amount: 0, status: { in: ['Pending', 'Not billed'] } } })
+      rows = rows.filter(p => !placeholders.some(row => row.id === p.id))
+    }
+  }
   const specs: { service: string; price: number; vaccine?: boolean }[] = []
   if (localDay0 && (enc.preExp || enc.booster || enc.category !== 'I')) {
     const service = boosterServiceForBrand(enc.brand) || 'Anti-rabies vaccine'
@@ -581,11 +570,11 @@ async function syncRecordedRerBill(tx: Prisma.TransactionClient, enc: Encounter,
   let txn = remaining.find(p => p.status === 'Pending' && (!p.followUpDay || p.followUpDay === 'D0') && p.txn)?.txn || ''
   const vaccineRows = remaining.filter(p => (!p.followUpDay || p.followUpDay === 'D0') && isBoosterVaccineLine(p.service))
   const vaccineSpec = specs.find(spec => spec.vaccine)
-  if (repairNewBoosterDose && enc.booster && localDay0 && vaccineSpec && vaccineRows.length === 1) {
+  if (repairNewBoosterDose && (enc.booster || enc.preExp) && localDay0 && vaccineSpec && vaccineRows.length === 1) {
     const old = vaccineRows[0]
     if (old.status === 'Not billed' && old.classification === 'PhilHealth' && Number(old.amount) === 0 && !Number(old.claimValueCentavos || 0)) {
       if (!txn) txn = await issueTxn(tx, enc.branch, clinicDate())
-      const changed = await tx.payment.updateMany({ where: { id: old.id, status: 'Not billed', classification: 'PhilHealth', amount: 0 }, data: { service: vaccineSpec.service, classification: 'Walk-in', amount: vaccineSpec.price, unitPriceCentavos: vaccineSpec.price * 100, quantity: 1, claimValueCentavos: null, method: '—', reference: '—', status: 'Pending', remarks: 'Booster Day 0 · not yet paid', txn, followUpDay: 'D0' } })
+      const changed = await tx.payment.updateMany({ where: { id: old.id, status: 'Not billed', classification: 'PhilHealth', amount: 0 }, data: { service: vaccineSpec.service, classification: 'Walk-in', amount: vaccineSpec.price, unitPriceCentavos: vaccineSpec.price * 100, quantity: 1, claimValueCentavos: null, method: '—', reference: '—', status: 'Pending', remarks: (enc.preExp ? 'PrEP' : 'Booster') + ' Day 0 · not yet paid', txn, followUpDay: 'D0' } })
       if (!changed.count) throw new Error('The booster bill changed. Reload and try again.')
       const corrected = await tx.payment.findUniqueOrThrow({ where: { id: old.id } })
       remaining[remaining.findIndex(p => p.id === old.id)] = corrected
@@ -606,8 +595,12 @@ async function syncOpenBill(tx: Prisma.TransactionClient, _before: Encounter, up
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'rer-payment:' + updated.id}))`
   const rows = await tx.payment.findMany({ where: { encounterId: updated.id }, orderBy: { createdAt: 'asc' } })
   if (updated.day0BillingMode === 'recorded' && (updated.billing === 'Walk-in' || updated.booster || updated.preExp)) return syncRecordedRerBill(tx, updated, patientName, rows, repairNewBoosterDose)
+  if (updated.day0BillingMode === 'recorded' && (updated.billing === 'PhilHealth' || updated.billing === 'For PhilHealth') && !rows.length) {
+    const localDay0 = await tx.dose.findFirst({ where: { encounterId: updated.id, day: 'D0', externalFacility: '', branch: servicingBranch(updated) }, select: { id: true } })
+    if (!localDay0) return rows
+  }
   const externalDay0 = !!await tx.dose.findFirst({ where: { encounterId: { in: [updated.id, updated.continuedFromEncounterId, updated.receivingEncounterId].filter(Boolean) as string[] }, day: 'D0', externalFacility: { not: '' } }, select: { id: true } })
-  if (_before.rer && (_before.billing === 'PhilHealth' || _before.billing === 'For PhilHealth') && updated.category === _before.category && updated.billing === _before.billing) return rows
+  if (rows.length && _before.rer && (_before.billing === 'PhilHealth' || _before.billing === 'For PhilHealth') && updated.category === _before.category && updated.billing === _before.billing) return rows
   if (!needsOpenBillRewrite(updated, rows, externalDay0)) return rows
   const specs = openBillLines(updated).filter(spec => !externalDay0 || !isBoosterVaccineLine(spec.service))
   const open = rows.filter(p => (p.status === 'Pending' || p.status === 'Not billed') && (!p.followUpDay || p.followUpDay === 'D0'))
@@ -687,6 +680,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   }
   if (body.category === 'III' && !body.booster && !body.preExp && !existing.booster) body.rig = body.rig || 'ERIG'
   const becomingBooster = body.booster === true
+  const becomingPreExp = nextPreExp && !existing.preExp
   const leavingBooster = body.booster === false && existing.booster
   if (!body.preExp && (becomingBooster || (existing.booster && !leavingBooster))) {
     body.rig = ''
@@ -807,7 +801,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   ]
   const data: Record<string, unknown> = {}
   for (const k of allowed) if (k in body) data[k] = body[k]
-  if (day0Selection) data.day0BillingMode = 'recorded'
+  if (day0Selection || becomingBooster || becomingPreExp) data.day0BillingMode = 'recorded'
   if ('tt' in data && treatmentSnapshot('tt', existing.tt).given === true && treatmentSnapshot('tt', data.tt).given !== true) return res.status(409).json({ error: 'A recorded TT dose cannot be reversed here; inventory needs review.' })
   // The browser may request reuse, but only the server can attach the saved signature and metadata.
   const refusalEvents: Array<{ kind: TreatmentKind; signer: string; time: string; reason: string }> = []
@@ -869,6 +863,14 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   try {
     const result = await prisma.$transaction(async tx => {
       let externalDose: Awaited<ReturnType<typeof tx.dose.findFirst>> = null
+      if ((becomingBooster && !existing.booster) || becomingPreExp) {
+        const linked = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'dose-case:' + (existing.continuedFromEncounterId || existing.id)}))`
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'followup:' + (existing.continuedFromEncounterId || existing.id)}))`
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'rer-payment:' + existing.id}))`
+        const protectedBill = await tx.payment.findFirst({ where: { encounterId: { in: linked }, OR: [{ status: { in: ['Paid', 'Review'] } }, { claimValueCentavos: { gt: 0 } }] }, select: { id: true } })
+        if (protectedBill) throw new Error('Existing payment or PhilHealth claim value requires Admin review before changing treatment type.')
+      }
       if (day0Selection) {
         const linked = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'dose-case:' + (existing.continuedFromEncounterId || existing.id)}))`
@@ -933,7 +935,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
       for (const event of refusalEvents) await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: event.kind.toUpperCase() + ' refusal confirmed', record: existing.registry, branch: servicing, oldValue: 'Not refused', newValue: JSON.stringify({ signer: event.signer, confirmedAt: event.time, reason: event.reason, signature: 'Reused admission signature with confirmation' }), time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent } })
       for (const kind of corrections) await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: kind === 'tt' ? 'Corrected Tetanus Toxoid' : 'Corrected ERIG', record: existing.registry, branch: servicing, oldValue: JSON.stringify(treatmentSnapshot(kind, existing[kind])), newValue: JSON.stringify({ ...treatmentSnapshot(kind, updated[kind]), reason: correctionReason }), time: clinicDate() + ' · ' + new Date().toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' }), device: req.userAgent } })
       const patient = await tx.patient.findUnique({ where: { id: updated.patientId } })
-      const payments = await syncOpenBill(tx, existing, updated, patient?.name || '')
+      const payments = await syncOpenBill(tx, existing, updated, patient?.name || '', (becomingBooster && !existing.booster) || becomingPreExp)
       return { updated, line, movement, payments, externalDose }
     })
     await audit(req, { module: 'RER', action: 'RER saved for ' + result.updated.registry, record: result.updated.registry, branch: servicing })
@@ -957,7 +959,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to save'
-    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('Treatment details changed') || msg.startsWith('Day 0 already') || msg.startsWith('Day 0 has a paid') || msg.startsWith('The booster bill changed')) return res.status(409).json({ error: msg })
+    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('Treatment details changed') || msg.startsWith('Day 0 already') || msg.startsWith('Day 0 has a paid') || msg.startsWith('The booster bill changed') || msg.startsWith('Existing payment or PhilHealth claim value')) return res.status(409).json({ error: msg })
     throw err
   }
 })
@@ -1739,6 +1741,10 @@ clinicalRouter.post('/payments', requirePage('payments'), async (req, res) => {
     })
     const requestedLines = Array.isArray(req.body.lines) ? req.body.lines : req.body.service ? [{ service: req.body.service, qty: 1 }] : []
     const requestedVaccine = (requestedLines as Array<{ service?: unknown; qty?: unknown }>).filter(line => Number(line.qty) > 0 && isBoosterVaccineLine(String(line.service || '')))
+    if ((booster || enc.preExp) && requestedVaccine.length) {
+      const localDay0 = await tx.dose.findFirst({ where: { encounterId: enc.id, day: 'D0', externalFacility: '', branch: servicingBranch(enc) }, select: { id: true } })
+      if (!localDay0) throw new Error('Record Day 0 at this clinic before billing its vaccine.')
+    }
     if (requestedVaccine.length && !pendings.some(row => isBoosterVaccineLine(row.service)) && await tx.dose.findFirst({ where: { encounterId: enc.id, day: 'D0' }, select: { id: true } })) throw new Error('Use the follow-up dose payment from Treatment to avoid a duplicate ARV charge.')
     if (booster && intent === 'collect' && pendings.filter(p => isBoosterVaccineLine(p.service) && Number(p.amount) > 0).length > 1) throw new Error('Review duplicate ARV lines on the booster bill before payment.')
     if (booster && pendings.some(p => p.service === 'ERIG (serum)' && Number(p.amount) > 0) && (intent === 'collect' || requestedLines.some(line => String((line as { service?: unknown }).service || '') === 'ERIG (serum)'))) throw new Error('Review the existing ERIG line on the booster bill before payment.')
@@ -1931,7 +1937,7 @@ clinicalRouter.post('/payments', requirePage('payments'), async (req, res) => {
     return rows
   }).catch(err => {
     const msg = err instanceof Error ? err.message : 'Unable to save the bill'
-    if (msg.startsWith('This pending bill uses the generic ARV price') || msg.startsWith('Save the RER') || msg.startsWith('Add at least') || msg.startsWith('Record Flu,') || msg.startsWith('Use the ARV charge') || msg.startsWith('Use the follow-up dose payment') || msg.startsWith('Review duplicate ARV') || msg.startsWith('Review the existing ERIG') || msg.startsWith('The booster bill does not match') || msg.startsWith('Review the existing booster amount') || msg.startsWith('The bill changed') || msg.startsWith('Select a valid RER service') || msg.startsWith('Enter a valid price') || msg.startsWith('Enter a reason for the price correction') || msg.startsWith('Use Flu')) return { error: msg }
+    if (msg.startsWith('This pending bill uses the generic ARV price') || msg.startsWith('Save the RER') || msg.startsWith('Add at least') || msg.startsWith('Record Flu,') || msg.startsWith('Record Day 0 at this clinic') || msg.startsWith('Use the ARV charge') || msg.startsWith('Use the follow-up dose payment') || msg.startsWith('Review duplicate ARV') || msg.startsWith('Review the existing ERIG') || msg.startsWith('The booster bill does not match') || msg.startsWith('Review the existing booster amount') || msg.startsWith('The bill changed') || msg.startsWith('Select a valid RER service') || msg.startsWith('Enter a valid price') || msg.startsWith('Enter a reason for the price correction') || msg.startsWith('Use Flu')) return { error: msg }
     throw err
   })
   if ('error' in saved) return res.status(400).json(saved)

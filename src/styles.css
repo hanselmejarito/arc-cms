@@ -568,6 +568,7 @@ html.print-admission .soap-signature-overlay{max-width:30mm;max-height:16mm}
  html.print-clinic-report .clinic-report-print-table thead{display:table-header-group}
  html.print-clinic-report .clinic-report-print-table th,html.print-clinic-report .clinic-report-print-table td{border:1px solid #b6c7c6;padding:2.5mm;text-align:left;vertical-align:top;overflow-wrap:anywhere}
  html.print-clinic-report .clinic-report-print-table th{background:#e6f1ef!important;color:#244b4c;font-size:8pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ html.print-clinic-report .payments-print-table th,html.print-clinic-report .payments-print-table td{white-space:normal;word-break:normal;overflow-wrap:anywhere;padding:1.2mm;font-size:7pt;line-height:1.25;letter-spacing:normal}
  html.print-clinic-report .clinic-report-print-table tr{break-inside:avoid;page-break-inside:avoid}
 }
 
@@ -577,6 +578,7 @@ html.print-admission .soap-signature-overlay{max-width:30mm;max-height:16mm}
 }
 
 .admission-status{display:inline-flex;gap:5px;flex-wrap:wrap;align-items:center}
+.admission-progress{white-space:normal;min-width:135px;max-width:190px;line-height:1.4;overflow-wrap:anywhere}
 
 .inventory-rule-details summary{cursor:pointer;color:#087e79;font-weight:700;font-size:13px;padding:6px 0}.inventory-rule-details[open] summary{margin-bottom:12px}.inventory-layout{align-items:start}
 
