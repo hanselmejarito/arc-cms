@@ -1487,6 +1487,7 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
   const oldUses = doseUses(existing.dose, enc.vaccine)
   const newUses = doseUses(parsed.data.dose, enc.vaccine)
   const delta = newUses - oldUses
+  const correctedAt = new Date()
   try {
     const result = await prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'dose-case:' + (enc.continuedFromEncounterId || enc.id)}))`
@@ -1524,8 +1525,8 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
         movement = await tx.movement.create({
           data: {
             id: await nextId(tx.movement, 'MOV-', 4),
-            date: parsed.data.date,
-            time: parsed.data.time,
+            date: clinicDate(correctedAt),
+            time: clinicTime(correctedAt),
             by: req.user!.name,
             shift: consumed.line.shift,
             item: enc.brand,
@@ -1546,8 +1547,8 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
         movement = await tx.movement.create({
           data: {
             id: await nextId(tx.movement, 'MOV-', 4),
-            date: parsed.data.date,
-            time: parsed.data.time,
+            date: clinicDate(correctedAt),
+            time: clinicTime(correctedAt),
             by: req.user!.name,
             shift: restored.line.shift,
             item: enc.brand,
