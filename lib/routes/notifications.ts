@@ -13,7 +13,7 @@ function visibleWhere(user:AuthedUser, branch:string): Prisma.AppNotificationWhe
   return {userId:user.id, category:{in:categories}, ...(allowedBranch?{branch:allowedBranch}:{})}
 }
 async function collect(user:AuthedUser):Promise<Signal[]> {
-  const signals:Signal[]=[]; const today=clinicDate(), max=addDays(today,7), expiryLimit=addDays(today,60)
+  const signals:Signal[]=[]; const today=clinicDate(), max=addDays(today,1), expiryLimit=addDays(today,60)
   if(canPage(user.role,'schedule')){
     const encounters=await prisma.encounter.findMany({where:{past:false,rer:true,remark:{not:'Transferred'},...(user.allBranches?{}:{OR:[{branch:user.branchName||''},{transferredTo:user.branchName||''}]})},select:{id:true,registry:true,branch:true,transferredTo:true,date:true,rer:true,died:true,preExp:true,booster:true,category:true,pepEligible:true,regimen:true,remark:true,animalStatus:true,day14Workflow:true,biteDate:true,seriesStartDate:true,continuedFromEncounterId:true,receivingEncounterId:true}})
     const ids=[...new Set(encounters.flatMap(e=>[e.id,e.continuedFromEncounterId,e.receivingEncounterId]).filter((id):id is string=>!!id))]
@@ -24,10 +24,6 @@ async function collect(user:AuthedUser):Promise<Signal[]> {
   if(canPage(user.role,'alerts')){
     const lines=await prisma.inventoryLine.findMany({where:user.allBranches?{}:{branch:user.branchName||''},select:{id:true,item:true,batch:true,branch:true,stock:true,threshold:true,expiry:true}})
     for(const line of lines){if(line.expiry<today&&line.stock<=0)continue;const status=line.expiry<today?'expired':line.stock<=line.threshold?'low':line.expiry<expiryLimit?'expiry':'';if(!status)continue;signals.push({key:`stock:${line.id}:${status}`,branch:line.branch,category:'stock',title:status==='expired'?'Expired stock':status==='low'?'Low stock':'Stock nearing expiry',detail:`${line.item} · Batch ${line.batch} · ${line.stock} on hand · Exp ${line.expiry}`,target:'alerts',focus:''})}
-  }
-  if(canPage(user.role,'referrals')){
-    const rows=await prisma.referral.findMany({where:{status:'Pending acceptance',...(user.allBranches?{}:{to:user.branchName||''})},select:{id:true,to:true,from:true,registry:true}})
-    for(const row of rows)signals.push({key:`referral:${row.id}:pending`,branch:row.to,category:'referral',title:'Referral awaiting acceptance',detail:`Registry ${row.registry} · From ${row.from}`,target:'referrals',focus:''})
   }
   return signals
 }

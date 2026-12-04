@@ -32,6 +32,7 @@ import { otherPaymentClient, otherPendingClients } from '../otherTreatment.js'
 import { PHILHEALTH_CATEGORY_III_PACKAGE } from '../philhealthPackage.js'
 import { auditSavedSignatureUse, resolveStaffSignature } from '../staffSignatures.js'
 import { temporaryPatientAllowed } from '../temporaryPatientAccess.js'
+import { recordReferralNotification } from '../referralNotifications.js'
 
 function optionalPhoto(body: unknown) {
   if (!body || typeof body !== 'object' || !('photo' in body)) return undefined
@@ -2052,7 +2053,7 @@ clinicalRouter.post('/referrals', requirePage('referrals'), async (req, res) => 
     const existing = await tx.referral.findFirst({ where: { encounterId: enc.id, status: { in: ['Pending acceptance', 'Accepted'] } } })
     if (!current || current.past || !current.rer || current.remark === 'Transferred' || current.receivingEncounterId || existing) return null
     const id = await nextPrefixedId(tx, 'Referral', 'REF-')
-    return tx.referral.create({
+    const referral = await tx.referral.create({
       data: {
         id,
         patient: enc.patient.name,
@@ -2069,6 +2070,8 @@ clinicalRouter.post('/referrals', requirePage('referrals'), async (req, res) => 
         remarks: String(req.body.remarks || '')
       }
     })
+    await recordReferralNotification(tx, referral, 'sent')
+    return referral
   })
   if (!created) return res.status(409).json({ error: 'This visit already has an active referral or has been transferred.' })
   await audit(req, { module: 'Referral', action: 'Referral sent to ' + to, record: enc.registry, branch: from })
@@ -2116,6 +2119,7 @@ clinicalRouter.post('/referrals/:id/accept', requirePage('referrals'), async (re
       where: { id: ref.id },
       data: { status: 'Accepted', receivingRegistry, receivingEncounterId: receiving.id }
     })
+    await recordReferralNotification(tx, updatedRef, 'accepted')
     // Referral refunds are requested per transaction at the original branch.
     const refund: Refund | null = null
     const previousDoses = await tx.dose.findMany({ where: { encounterId: source.id } })
