@@ -111,11 +111,21 @@ clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
     patients: patientRows,
     encounters: scopedEnc.map(e => {
       const summary = reportSummaries.get(e.id) || { ids: [e.id], rig: '', died: e.died }
+      let consentSource = e
+      const visited = new Set<string>([e.id])
+      while (!consentSource.consentSignature && consentSource.continuedFromEncounterId && !visited.has(consentSource.continuedFromEncounterId)) {
+        const previous = encountersById.get(consentSource.continuedFromEncounterId)
+        const accepted = previous && previous.patientId === e.patientId && referrals.some(r => r.status === 'Accepted' && r.encounterId === previous.id && r.receivingEncounterId === consentSource.id)
+        if (!previous || !accepted) break
+        consentSource = previous
+        visited.add(previous.id)
+      }
+      const referredConsent = consentSource.id !== e.id && consentSource.consentSignature ? { signature: consentSource.consentSignature, signer: consentSource.consentBy, branch: consentSource.branch, registry: consentSource.registry } : null
       const link = referrals.find(r => r.status === 'Accepted' && r.encounterId === e.id && r.receivingEncounterId === e.receivingEncounterId && !!r.receivingEncounterId)
       const receiving = link && encounters.find(other => other.id === link.receivingEncounterId && other.patientId === e.patientId && other.continuedFromEncounterId === e.id)
       const tt = receiving?.tt as {given?:boolean;date?:string} | undefined
       const erig = receiving?.erig as {brand?:string;date?:string} | undefined
-      return { ...encounterClient(e), reportAdmissionKind: admissionKinds.get(e.id), reportDoseEncounterIds: summary.ids, reportRig: summary.rig, reportDied: summary.died, ...(receiving ? { referralProgress: { branch:receiving.branch, registry:receiving.registry, animalStatus:receiving.animalStatus, tt:receiving.tt, erig:receiving.erig, ttGiven:!!tt?.given, ttDate:tt?.date||'', erigBrand:erig?.brand||'', erigDate:erig?.date||'' } } : {}) }
+      return { ...encounterClient(e), referredConsent, reportAdmissionKind: admissionKinds.get(e.id), reportDoseEncounterIds: summary.ids, reportRig: summary.rig, reportDied: summary.died, ...(receiving ? { referralProgress: { branch:receiving.branch, registry:receiving.registry, animalStatus:receiving.animalStatus, tt:receiving.tt, erig:receiving.erig, ttGiven:!!tt?.given, ttDate:tt?.date||'', erigBrand:erig?.brand||'', erigDate:erig?.date||'' } } : {}) }
     }),
     doses: doses.filter(d => accessibleDoseIds.has(d.encounterId) || d.branch === user.branchName || user.allBranches).map(doseClient),
     notes: notes.filter(n => scopedIds.has(n.encounterId) || user.allBranches).map(noteClient),
@@ -2120,7 +2130,7 @@ clinicalRouter.post('/referrals/:id/accept', requirePage('referrals'), async (re
   })
   res.json({
     referral: referralClient(result.updatedRef),
-    encounter: encounterClient(result.receiving),
+    encounter: { ...encounterClient(result.receiving), referredConsent: source.consentSignature ? { signature: source.consentSignature, signer: source.consentBy, branch: source.branch, registry: source.registry } : null },
     originId: source.id,
     receivingRegistry: result.receivingRegistry,
     payments: result.receivingPayments.map(paymentClient),

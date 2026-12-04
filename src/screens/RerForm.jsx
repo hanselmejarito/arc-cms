@@ -341,11 +341,12 @@ export function RerSheet({e,p,doses}){
      <h3>CONSENT FORM</h3>
      <div className="arc-indent arc-consent-block">
       <div className="arc-sign-name arc-signature-slot">
-       {e.consentSignature&&<ClearPrintSignature src={e.consentSignature} alt="Admission signature" className="arc-signature-overlay" strengthen/>}
-       <span>{e.consent?e.consentBy:''}</span>
+       {(e.consentSignature||e.referredConsent?.signature)&&<ClearPrintSignature src={e.consentSignature||e.referredConsent.signature} alt="Admission signature" className="arc-signature-overlay" strengthen/>}
+       <span>{e.consentSignature?e.consentBy:(e.referredConsent?.signer||'')}</span>
       </div>
       <div className="arc-sign-rule" aria-hidden="true"/>
       <p className="arc-sign-label">SIGNATURE OVER PRINTED NAME</p>
+      {!e.consentSignature&&e.referredConsent?.signature&&<p className="arc-sign-label">RECORDED AT {e.referredConsent.branch?.toUpperCase()} · {e.referredConsent.registry}</p>}
      </div>
     </div>
     <div className="arc-panel">
