@@ -42,7 +42,7 @@ export function consumeLine(line: InventoryLine | null, uses = 1): { error: stri
   const total = capacity ? (line.uses || 0) + uses : 1
   const vials = capacity ? Math.floor(total / capacity) : 1
   const rest = capacity ? total % capacity : 0
-  if (vials > line.stock) return { error: 'Insufficient ' + line.item + ' stock at ' + line.branch }
+  if (vials > line.stock || (capacity > 0 && total > line.stock * capacity)) return { error: 'Insufficient ' + line.item + ' stock at ' + line.branch }
   return { line, vials, rest, uses }
 }
 
@@ -60,10 +60,12 @@ export async function applyConsume(tx: Tx, item: string, branch: string, uses = 
   if (!line) return { error: batch ? 'No usable ' + item + ' batch ' + batch + ' at ' + branch : 'No usable ' + item + ' stock at ' + branch } as const
   const result = consumeLine(line, uses)
   if ('error' in result) return result
-  const updated = await tx.inventoryLine.update({
-    where: { id: line.id },
+  const changed = await tx.inventoryLine.updateMany({
+    where: { id: line.id, stock: line.stock, uses: line.uses, used: line.used },
     data: { uses: result.rest, used: line.used + result.vials, stock: line.stock - result.vials }
   })
+  if (!changed.count) return { error: 'Stock changed while saving. Reload and try again.' } as const
+  const updated = await tx.inventoryLine.findUniqueOrThrow({ where: { id: line.id } })
   return { line: updated, vials: result.vials, rest: result.rest, uses }
 }
 

@@ -973,7 +973,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to save'
-    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('Treatment details changed') || msg.startsWith('Day 0 already') || msg.startsWith('Day 0 has a paid') || msg.startsWith('The booster bill changed') || msg.startsWith('Existing payment or PhilHealth claim value') || msg.startsWith('Only a Nurse') || msg.startsWith('Enter a reason for the classification') || msg.startsWith('Recorded doses need clinical review')) return res.status(409).json({ error: msg })
+    if (msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('Treatment details changed') || msg.startsWith('Day 0 already') || msg.startsWith('Day 0 has a paid') || msg.startsWith('The booster bill changed') || msg.startsWith('Existing payment or PhilHealth claim value') || msg.startsWith('Only a Nurse') || msg.startsWith('Enter a reason for the classification') || msg.startsWith('Recorded doses need clinical review')) return res.status(409).json({ error: msg })
     throw err
   }
 })
@@ -1262,6 +1262,69 @@ clinicalRouter.post('/encounters/:id/followup-review', requirePage('payments'), 
   }
 })
 
+const extraVaccineSchema = z.object({
+  requestId: z.string().uuid(), day: z.enum(['D0','D3','D7','D14','D21','D28']),
+  stockLineId: z.string().min(1), sites: z.number().int().min(1).max(10),
+  kind: z.enum(['Repeat administration', 'Vaccine loss']),
+  side: z.enum(['L','R','Not applicable']), reason: z.string().trim().min(1).max(500),
+  vaccinator: z.string().trim().min(1).max(160)
+})
+
+clinicalRouter.get('/encounters/:id/extra-vaccine-use', requirePage('treatments'), async (req, res) => {
+  const enc = await prisma.encounter.findUnique({ where: { id: req.params.id } })
+  if (!enc) return res.status(404).json({ error: 'Admission not found.' })
+  if (!inScopeEncounter(req.user!, enc)) return res.status(403).json({ error: 'This is not your branch.' })
+  const rows = await prisma.movement.findMany({ where: { ref: enc.registry, type: 'Stock Out · extra vaccine use' }, orderBy: [{ date: 'desc' }, { time: 'desc' }] })
+  const stockIds = rows.map(row => row.stockLineId).filter((id): id is string => !!id)
+  const lines = await prisma.inventoryLine.findMany({ where: { id: { in: stockIds } }, select: { id: true, expiry: true } })
+  return res.json(rows.map(row => { let details: Record<string, unknown> = {}; try { details = JSON.parse(row.reason) } catch {} const line = lines.find(item => item.id === row.stockLineId); return { ...movementClient(row), details: { ...details, ...(line ? { expiry: line.expiry } : {}) } } }))
+})
+
+clinicalRouter.post('/encounters/:id/extra-vaccine-use', requirePage('treatments'), async (req, res) => {
+  if (!['Nurse','Admin','Superadmin'].includes(req.user!.role)) return res.status(403).json({ error: 'Only a Nurse, Admin or Superadmin can record additional vaccine use.' })
+  const parsed = extraVaccineSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'Enter the additional vaccine use, side, vaccinator and reason.' })
+  const form = parsed.data
+  if (form.kind === 'Repeat administration' && form.side === 'Not applicable') return res.status(400).json({ error: 'Select the side for repeat administration.' })
+  const enc = await prisma.encounter.findUnique({ where: { id: req.params.id } })
+  if (!enc) return res.status(404).json({ error: 'Admission not found.' })
+  if (!inScopeEncounter(req.user!, enc)) return res.status(403).json({ error: 'This is not your branch.' })
+  if (enc.remark === 'Transferred') return res.status(409).json({ error: 'This visit was transferred and is read-only.' })
+  const id = 'EXTRA-' + form.requestId
+  const branch = servicingBranch(enc)
+  try {
+    const result = await prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'extra-vaccine:' + form.requestId}))`
+      const prior = await tx.movement.findUnique({ where: { id } })
+      if (prior) {
+        let details: Record<string, unknown> = {}; try { details = JSON.parse(prior.reason) } catch {}
+        if (prior.ref !== enc.registry || prior.branch !== branch || prior.stockLineId !== form.stockLineId || prior.uses !== form.sites || details.day !== form.day || details.kind !== form.kind || details.side !== form.side || details.note !== form.reason || details.vaccinator !== form.vaccinator) throw new Error('This request was already used for a different record.')
+        const line = await tx.inventoryLine.findUniqueOrThrow({ where: { id: form.stockLineId } })
+        return { movement: prior, line, duplicate: true }
+      }
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'dose-case:' + (enc.continuedFromEncounterId || enc.id)}))`
+      const dose = await tx.dose.findUnique({ where: { encounterId_day: { encounterId: enc.id, day: form.day } } })
+      if (!dose || dose.externalFacility || dose.branch !== branch || dose.route !== 'ID') throw new Error('Select an intradermal dose recorded at this clinic.')
+      const nurse = await resolveVaccinator(tx, branch, form.vaccinator)
+      if (!nurse || nurse.name !== form.vaccinator) throw new Error('The selected vaccinator is not an active Nurse at this branch.')
+      const selected = await tx.inventoryLine.findUnique({ where: { id: form.stockLineId } })
+      if (!selected || selected.branch !== branch || selected.item !== dose.brand || !selected.usesPerVial) throw new Error('Select available stock for the recorded vaccine and branch.')
+      const consumed = await applyConsume(tx, dose.brand, branch, form.sites, selected.batch, selected.id)
+      if ('error' in consumed) throw new Error(consumed.error)
+      const details = { day: form.day, doseId: dose.id, kind: form.kind, side: form.side, note: form.reason, vaccinator: form.vaccinator, expiry: consumed.line.expiry }
+      const movement = await tx.movement.create({ data: { id, stockLineId: consumed.line.id, date: clinicDate(), time: clinicTime(), by: req.user!.name, shift: consumed.line.shift, item: consumed.line.item, branch, type: 'Stock Out · extra vaccine use', qty: consumed.vials, uses: form.sites, batch: consumed.line.batch, ref: enc.registry, reason: JSON.stringify(details) } })
+      await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Treatment', action: 'Additional vaccine use recorded', record: enc.registry + ' · ' + form.day, branch, oldValue: '', newValue: JSON.stringify({ ...details, stockLineId: consumed.line.id, item: consumed.line.item, batch: consumed.line.batch, sites: form.sites, movementId: id }), time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent } })
+      return { movement, line: consumed.line, duplicate: false }
+    }, { isolationLevel: 'Serializable' })
+    return res.json({ movement: movementClient(result.movement), line: inventoryClient(result.line), duplicate: result.duplicate })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : ''
+    if (message.includes('Stock changed') || message.startsWith('No usable') || message.startsWith('Insufficient') || message.startsWith('Select ') || message.startsWith('The selected') || message.startsWith('This request')) return res.status(409).json({ error: message })
+    if ((err as { code?: string })?.code === 'P2034') return res.status(409).json({ error: 'Stock changed while saving. Reload and try again.' })
+    throw err
+  }
+})
+
 clinicalRouter.post('/encounters/:id/doses', requirePage('treatments'), async (req, res) => {
   const parsed = doseSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'Incomplete dose' })
@@ -1333,7 +1396,7 @@ clinicalRouter.post('/encounters/:id/doses', requirePage('treatments'), async (r
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to record dose'
-    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Collect the cash payment') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('This dose day')) return res.status(409).json({ error: msg })
+    if (msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Collect the cash payment') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('This dose day')) return res.status(409).json({ error: msg })
     throw err
   }
 })
@@ -1516,7 +1579,7 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
     if (msg.startsWith('Only a Nurse')) return res.status(403).json({ error: msg })
     if (msg.startsWith('Enter a reason')) return res.status(400).json({ error: msg })
     if (msg.startsWith('The dose changed') || msg.startsWith('Day 0 is locked') || msg.startsWith('Day 3 payment')) return res.status(409).json({ error: msg })
-    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Cannot reverse') || msg.startsWith('The original dose batch is missing') || msg.startsWith('The signature or vaccinator changed') || msg.startsWith('The saved signature') || msg.startsWith('The selected')) {
+    if (msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Cannot reverse') || msg.startsWith('The original dose batch is missing') || msg.startsWith('The signature or vaccinator changed') || msg.startsWith('The saved signature') || msg.startsWith('The selected')) {
       return res.status(409).json({ error: msg })
     }
     throw err
@@ -1584,7 +1647,7 @@ async function autoDay0Extras(
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to record Day 0'
-    if (msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Day is not') || msg.startsWith('No Nurse') || msg.startsWith('The saved signature') || msg.startsWith('The selected')) {
+    if (msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Day is not') || msg.startsWith('No Nurse') || msg.startsWith('The saved signature') || msg.startsWith('The selected')) {
       return { doseError: msg }
     }
     throw err
