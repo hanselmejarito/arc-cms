@@ -294,7 +294,16 @@ export function periodInputsFromAttendance(e,periodId,attendance=[],users=[],ove
  const isNew=r=>['Muñoz','Palayan'].includes(r.branch||e.branch)&&r.date>='2026-11-11'
  let late=0,undertime=0,night=0,scheduledOtMinutes=0,nightShiftDays=0,nightLate=0,nightUndertime=0,nightShiftMinutes=0,shiftBasisLate=0,shiftBasisUndertime=0,shiftBasisNightLate=0,shiftBasisNightUndertime=0,shiftBasisLegacyNightHours=0
  const needsReview=[]
- for(const r of rows){
+ for(const row of rows){
+  if(row.in&&!row.out)needsReview.push(row.date+' (missing morning Time Out)')
+  if(row.nightIn&&!row.nightOut)needsReview.push(row.date+' (missing night Time Out)')
+ }
+ const payrollRows=rows.map(r=>{
+  if(r.date>=clinicDate())return r
+  const morningMissing=!!r.in&&!r.out,nightMissing=!!r.nightIn&&!r.nightOut
+  return {...r,...(morningMissing?{in:''}:{}),...(nightMissing?{nightIn:''}:{})}
+ })
+ for(const r of payrollRows){
   const lateBefore=late,undertimeBefore=undertime
   const win=dutyHours(r.roleAtMorning||e.role,(r.roleAtMorning||isNew(r)||r.nightIn)?'Morning Shift':e.shift,r.branch||e.branch,r.date,branchConfig)
   if((r.in||!r.nightIn)&&(isNew(r)||(branchConfig&&r.roleAtMorning)||(win.configured&&win.label==='Morning Shift'))){
@@ -326,7 +335,7 @@ export function periodInputsFromAttendance(e,periodId,attendance=[],users=[],ove
    else{shiftBasisLate+=late-lateBefore;shiftBasisUndertime+=undertime-undertimeBefore}
   }
  }
- const worked=new Set(rows.filter(r=>r.in||r.nightIn).map(r=>r.date)),holidayRegular=(p?.holidays||[]).filter(h=>h[2]!=='Special'&&worked.has(h[0])).length,holidaySpecial=(p?.holidays||[]).filter(h=>h[2]==='Special'&&worked.has(h[0])).length
+ const worked=new Set(payrollRows.filter(r=>r.in||r.nightIn).map(r=>r.date)),holidayRegular=(p?.holidays||[]).filter(h=>h[2]!=='Special'&&worked.has(h[0])).length,holidaySpecial=(p?.holidays||[]).filter(h=>h[2]==='Special'&&worked.has(h[0])).length
  const approvedRequests=(overtimeRequests||[]).filter(r=>r.employeeId===e.id&&r.status==='Approved'&&(!p||(r.date>=p.from&&r.date<=p.to)))
  const eligibleRequestHours=(request)=>{
   const row=rows.find(x=>x.date===request.date)
@@ -343,7 +352,7 @@ export function periodInputsFromAttendance(e,periodId,attendance=[],users=[],ove
  const approved=approvedRequests.reduce((sum,request)=>sum+eligibleRequestHours(request),0)
  const nightOt=Number(approvedRequests.filter(request=>request.shift==='night').reduce((sum,request)=>sum+eligibleRequestHours(request),0).toFixed(4))
  const otHours=Number((approved+scheduledOtMinutes/60).toFixed(4))
- return {days:rows.filter(r=>r.in).length,calendarDays:worked.size,nightShiftDays,nightLate,nightUndertime,nightShiftMinutes,late,undertime,shiftBasisLate,shiftBasisUndertime,shiftBasisNightLate,shiftBasisNightUndertime,shiftBasisLegacyNightHours:Number(shiftBasisLegacyNightHours.toFixed(2)),hasShiftBasisAttendance:rows.some(r=>r.date>='2026-11-14'),ot:otHours,nightOt,scheduledOt:Number((scheduledOtMinutes/60).toFixed(2)),needsReview:[...new Set(needsReview)],otApproved:otHours>0,night:Number(night.toFixed(2)),holiday:holidayRegular,holidayRegular,holidaySpecial,holidayType:'Regular',other:0,source:'attendance'}
+ return {days:payrollRows.filter(r=>r.in).length,calendarDays:worked.size,nightShiftDays,nightLate,nightUndertime,nightShiftMinutes,late,undertime,shiftBasisLate,shiftBasisUndertime,shiftBasisNightLate,shiftBasisNightUndertime,shiftBasisLegacyNightHours:Number(shiftBasisLegacyNightHours.toFixed(2)),hasShiftBasisAttendance:rows.some(r=>r.date>='2026-11-14'),ot:otHours,nightOt,scheduledOt:Number((scheduledOtMinutes/60).toFixed(2)),needsReview:[...new Set(needsReview)],otApproved:otHours>0,night:Number(night.toFixed(2)),holiday:holidayRegular,holidayRegular,holidaySpecial,holidayType:'Regular',other:0,source:'attendance'}
 }
 export const periodInputs=(e,periodId,attendance,users)=>periodInputsFromAttendance(e,periodId,attendance,users)
 const shiftDays=['2026-09-28','2026-09-29','2026-09-30','2026-10-01','2026-10-02','2026-10-03','2026-10-05','2026-10-06','2026-10-07']

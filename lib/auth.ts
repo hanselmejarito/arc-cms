@@ -61,8 +61,8 @@ export async function loadSession(token?: string) {
   // Kept off until branch selection, payroll attribution, and browser data
   // invalidation are completed and verified together.
   if (process.env.TEMPORARY_BRANCH_ENABLED === 'true' && !user.allBranches && user.employeeId) {
-    const open = await prisma.attendance.findMany({ where: { userId: user.id, OR: [{ clockIn: { not: '' }, clockOut: '' }, { nightClockIn: { not: '' }, nightClockOut: '' }] }, orderBy: { date: 'desc' }, take: 2 })
-    const stale = open.length > 1 || open.some(row => row.date !== clinicDate())
+    const open = await prisma.attendance.findMany({ where: { userId: user.id, date: clinicDate(), OR: [{ clockIn: { not: '' }, clockOut: '' }, { nightClockIn: { not: '' }, nightClockOut: '' }] }, orderBy: { date: 'desc' }, take: 2 })
+    const stale = open.length > 1
     const attendance = open[0] || null
     const branch = stale ? null : dutyAccessBranch(user.branchName, attendance)
     user.homeBranchName = user.branchName

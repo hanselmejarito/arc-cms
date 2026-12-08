@@ -326,6 +326,7 @@ const admitSchema = z.object({
   visit: z.object({
     branch: z.string().min(1),
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
     billing: z.string().optional().default('')
   })
 })
@@ -334,6 +335,10 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
   const parsed = admitSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'Incomplete admission. Address and municipality are required for a new patient.' })
   const { mode, visit } = parsed.data
+  const actualAdmissionDate = new Date(visit.date + 'T00:00:00Z')
+  if (Number.isNaN(actualAdmissionDate.getTime()) || actualAdmissionDate.toISOString().slice(0,10) !== visit.date) return res.status(400).json({ error: 'Enter a valid admission date.' })
+  if (visit.date > clinicDate()) return res.status(400).json({ error: 'Admission date cannot be in the future.' })
+  if (visit.date < clinicDate() && !visit.time) return res.status(400).json({ error: 'Enter the actual admission time for the earlier date.' })
   const user = req.user!
   if (!user.allBranches && visit.branch !== user.branchName) {
     return res.status(403).json({ error: 'This is not your branch' })
@@ -419,7 +424,7 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
       : 'Walk-in'
     const registry = await issueRegistry(tx, visit.branch, visit.date)
     const encId = await nextPrefixedId(tx, 'Encounter', 'ENC-')
-    const now = new Date().toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit' })
+    const now = new Date().toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' })
     const enc = await tx.encounter.create({
       data: {
         id: encId,
@@ -427,7 +432,7 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
         patientId: patient.id,
         branch: visit.branch,
         date: visit.date,
-        time: now,
+        time: visit.date < clinicDate() && visit.time ? new Date('2000-01-01T' + visit.time + ':00').toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : now,
         consentBy: patient.guardian ? patient.guardian.split(' (')[0] : patient.name,
         animal: '',
         biteType: '',
@@ -462,7 +467,7 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
     action: 'Admission ' + result.registry + ' created',
     record: result.registry,
     branch: visit.branch,
-    newValue: mode
+    newValue: mode + (visit.date < clinicDate() ? ' · Late entry · Actual admission ' + visit.date + ' ' + visit.time : '')
   })
   res.json({
     continued: false,
@@ -1407,7 +1412,7 @@ clinicalRouter.post('/encounters/:id/doses', requirePage('treatments'), async (r
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to record dose'
-    if (msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Collect the cash payment') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('This dose day')) return res.status(409).json({ error: msg })
+    if (msg.startsWith('Inventory shift is not current') || msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Collect the cash payment') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('This dose day')) return res.status(409).json({ error: msg })
     throw err
   }
 })
@@ -1659,7 +1664,7 @@ async function autoDay0Extras(
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to record Day 0'
-    if (msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Day is not') || msg.startsWith('No Nurse') || msg.startsWith('The saved signature') || msg.startsWith('The selected')) {
+    if (msg.startsWith('Inventory shift is not current') || msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('Day is not') || msg.startsWith('No Nurse') || msg.startsWith('The saved signature') || msg.startsWith('The selected')) {
       return { doseError: msg }
     }
     throw err

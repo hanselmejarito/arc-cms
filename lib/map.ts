@@ -2,6 +2,7 @@ import type {
   Attendance, Branch, Dose, Employee, Encounter, FinanceEntry, InventoryLine,
   LedgerRow, Movement, Patient, Payment, ProgressNote, ReceivedRow, Referral, Refund, User
 } from '@prisma/client'
+import { formatTime12 } from '../src/timeFormat.js'
 
 export function patientClient(p: Patient) {
   return {
@@ -436,8 +437,16 @@ export function contributionOverrideClient(x: { id: string, employeeId: string, 
   }
 }
 
-export function attendanceCorrectionClient(row: { id: string, userName: string, record: string, oldValue: string, newValue: string, time: string }) {
-  const [date, field, ...staffParts] = row.record.split(' · ')
+export function attendanceCorrectionClient(row: { id: string, action?: string, userName: string, record: string, oldValue: string, newValue: string, time: string }) {
+  const record = row.record.replace(/ · \[employee:[^\]]+\]$/, '')
+  if (row.action === 'Manual attendance recorded') {
+    const [date, ...staff] = record.split(' · ')
+    try {
+      const detail = JSON.parse(row.newValue)
+      return { id: row.id, date, field: detail.shift === 'night' ? 'Night shift' : 'Morning shift', staff: staff.join(' · '), original: row.oldValue, updated: formatTime12(detail.timeIn) + ' – ' + formatTime12(detail.timeOut), reason: detail.reason || '', by: row.userName, timestamp: row.time }
+    } catch { /* Preserve the stored value if an older entry is malformed. */ }
+  }
+  const [date, field, ...staffParts] = record.split(' · ')
   const splitAt = row.newValue.indexOf(' · ')
   return {
     id: row.id,

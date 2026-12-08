@@ -28,6 +28,7 @@ function EmployerBox({ c }) {
 function payOf(e, period, attendance, users, payrollInputs, drafts, overtimeRequests, branchConfig) {
   const auto = periodInputsFromAttendance(e, period, attendance, users, overtimeRequests, branchConfig)
   const stored = (payrollInputs || []).find(p => p.employeeId === e.id && p.periodId === period)
+  if (stored?.attendanceChanged && hasPayrollAdjustment(stored, auto)) auto.needsReview = [...auto.needsReview, 'saved payroll changed after attendance correction']
   return { ...auto, ...(stored || {}), ...(drafts[period + e.id] || {}), ot: auto.ot, otApproved: auto.ot > 0, auto, stored: !!stored }
 }
 
@@ -67,8 +68,13 @@ export function PayrollPage({
   const allocations = temporaryBranchEnabled ? visible.map(e => ({ employee:e, input:inp(e), allocation:branchPayrollRows({employee:e,periodId:period,attendance,users,overtimeRequests,total:pay(e),calculate:calc,branchMaster,hasManualAdjustment:hasPayrollAdjustment(payrollInputs.find(x=>x.employeeId===e.id&&x.periodId===period),inp(e).auto)||!!inputs[period+e.id],homeBranchSnapshot:inp(e).obHomeBranch}) })) : []
   const allocationIssues=allocations.filter(x=>x.allocation.needsReview)
   const register = temporaryBranchEnabled ? allocations.flatMap(({employee:e,input:i,allocation})=>allocation.rows.filter(r=>branch==='All branches'||r.branch===branch).map(r=>({...e,id:e.id+'@'+r.branch,employeeId:e.id,branch:r.branch,c:r.pay,i:{...i,auto:{...i.auto,needsReview:r.needsReview}}}))) : visible.map(e => ({ ...e, c: pay(e), i: inp(e) }))
-  const printedRegister = temporaryBranchEnabled ? register : visible.map(e => { const i=payOf(e,period,attendance,users,payrollInputs,{},overtimeRequests, temporaryBranchEnabled ? branchMaster : undefined); return {...e,i,c:calc(e,i,ov(e),1,branchMaster,{payday:P?.half})} })
-  const branchTotalsNeedReview = temporaryBranchEnabled && (allocationIssues.length > 0 || register.some(r=>r.i.auto.needsReview?.length))
+  const heldEmployees = visible.filter(e => inp(e).auto.needsReview?.length || allocationIssues.some(x=>x.employee.id===e.id) || register.some(r=>(r.employeeId||r.id)===e.id && r.i.auto.needsReview?.length))
+  const heldIds = new Set(heldEmployees.map(e=>e.id))
+  const verifiedRegister = register.filter(r=>!heldIds.has(r.employeeId||r.id))
+  const printedRegister = (temporaryBranchEnabled ? register : visible.map(e => { const i=payOf(e,period,attendance,users,payrollInputs,{},overtimeRequests, undefined); return {...e,i,c:calc(e,i,ov(e),1,branchMaster,{payday:P?.half})} })).filter(r=>!heldIds.has(r.employeeId||r.id))
+  const partialRegister = heldEmployees.length > 0
+  const shownRegister = [...register, ...heldEmployees.filter(e=>!register.some(r=>(r.employeeId||r.id)===e.id)).map(e=>({...e,employeeId:e.id,i:inp(e),c:pay(e)}))]
+
   const employeeByUser = new Map(users.map(u => [u.id, u.employeeId || u.employee]))
   const historyRows = payPeriods.flatMap(p => {
     const members = employees.filter(e => payrollEligibleForPeriod(e, p.id) && (branch === 'All branches' || e.branch === branch || temporaryBranchEnabled)).filter(e =>
@@ -102,8 +108,8 @@ export function PayrollPage({
         ? 'Saved update' : 'Attendance'
     }]
   })
-  const total = k => register.reduce((a, r) => a + r.c[k], 0)
-  const registerEmployeeCount = new Set(register.map(r=>r.employeeId||r.id)).size
+  const total = k => verifiedRegister.reduce((a, r) => a + r.c[k], 0)
+  const registerEmployeeCount = new Set(verifiedRegister.map(r=>r.employeeId||r.id)).size
   const lines = [
     ['Base shift pay (' + c.days + ' shifts)', c.days * Number(employee.rate || 0), 'plus'],
     ['Night shift pay (' + c.nightShiftDays + ' shifts)', c.nightShiftDays * Number(employee.rate || 0), 'plus'],
@@ -121,7 +127,7 @@ export function PayrollPage({
     ['Other approved deductions', c.other, 'minus']
   ]
   const savePay = async () => {
-    if (current.auto.needsReview?.length) { notify('Review attendance exceptions before updating payroll', 'error'); return }
+    if (current.auto.needsReview?.some(issue => issue !== 'saved payroll changed after attendance correction')) { notify('Review attendance exceptions before updating payroll', 'error'); return }
     if (!payReason) { notify('Reason is required to update payroll'); return }
     try {
       const saved = await savePayrollInputApi({
@@ -150,10 +156,9 @@ export function PayrollPage({
   }
   return (
     <>
-      <div id="payroll-print-source" className="hr-print-source"><PayrollPrint rows={printedRegister} period={{...P,id:period}}/></div>
-      <SectionTitle eyebrow="PEOPLE OPERATIONS" title="Payroll" description="Auto from Time In / Time Out. Admin can update a cutoff with a reason." action={<><Select value={period} onChange={setPeriod} options={payPeriods.map(p => [p.id, p.label])} /><Button variant="secondary" icon={Download} disabled={allocationIssues.length>0 || (temporaryBranchEnabled && Object.keys(inputs).length>0) || register.some(r=>r.i.auto.needsReview?.length)} onClick={() => {if(!downloadHrDocument('payroll-print-source','Payroll-Register.xlsx','Payroll Register',P.label))notify('No payroll register available to download','error')}}>Download Excel</Button><Button variant="secondary" icon={Printer} disabled={allocationIssues.length>0 || (temporaryBranchEnabled && Object.keys(inputs).length>0) || register.some(r=>r.i.auto.needsReview?.length)} onClick={() => printHrDocument('payroll-print-source')}>Print payroll register</Button></>} />
-      {allocationIssues.length>0&&<div className="notice-line" role="alert">Branch payroll requires Admin review for {allocationIssues.map(x=>x.employee.name).join(', ')}. Totals and printing are unavailable until reconciled.</div>}
-      {register.some(r=>r.i.auto.needsReview?.length)&&<div className="notice-line" role="alert">Some attendance records need Admin review (missing time, break, or night overtime). Review Attendance before using or printing these payroll figures.</div>}
+      <div id="payroll-print-source" className="hr-print-source"><PayrollPrint rows={printedRegister} period={{...P,id:period}} heldCount={heldEmployees.length}/></div>
+      <SectionTitle eyebrow="PEOPLE OPERATIONS" title="Payroll" description="Auto from Time In / Time Out. Admin can update a cutoff with a reason." action={<><Select value={period} onChange={setPeriod} options={payPeriods.map(p => [p.id, p.label])} /><Button variant="secondary" icon={Download} disabled={!printedRegister.length || (temporaryBranchEnabled && verifiedRegister.some(r=>!!inputs[period+(r.employeeId||r.id)]))} onClick={() => {if(!downloadHrDocument('payroll-print-source','Payroll-Register.xlsx',partialRegister?'Partial Payroll Register':'Payroll Register',P.label))notify('No payroll register available to download','error')}}>Download Excel</Button><Button variant="secondary" icon={Printer} disabled={!printedRegister.length || (temporaryBranchEnabled && verifiedRegister.some(r=>!!inputs[period+(r.employeeId||r.id)]))} onClick={() => printHrDocument('payroll-print-source')}>Print payroll register</Button></>} />
+      {partialRegister&&<div className="notice-line" role="alert"><span>Partial payroll: {heldEmployees.map(e=>e.name).join(', ')} {heldEmployees.length===1?'is':'are'} on hold pending review and excluded from totals, print and download. Employees without review flags remain available.</span></div>}
       <div className="notice-line"><ShieldCheck size={18} /><span>Duty days come from Time In / Time Out. Enrolled staff: 15th payslip deducts Pag-IBIG ₱200 and PhilHealth ₱337.50, 30th payslip deducts SSS ₱675. Employees whose membership is still being processed stay at ₱0. Employer share is remitted by the clinic, not deducted.</span></div>
       <div className="payroll-header">
         <div><span>PAY PERIOD</span><strong>{P.label}</strong><small>Cutoff: {fmt(P.cutoff)} · Release: {fmt(P.pay)}</small></div>
@@ -164,28 +169,29 @@ export function PayrollPage({
       {tab === 'Payroll register' && <Card title={'Payroll register · ' + P.label + (branch === 'All branches' ? ' · consolidated' : ' · ' + branch)}>
         <Table pageSize={10} columns={[
           { label: 'EMPLOYEE', render: r => <div><strong>{r.name}</strong><small className="block-sub">{r.employeeId||r.id} · {r.branch}</small></div> },
-          { label: 'SOURCE', render: r => <Badge tone={r.i.stored ? 'amber' : 'slate'}>{r.i.stored ? 'Updated' : 'Time In'}</Badge> },
-          { label: 'DUTY DAYS', render: r => r.c.calendarDays },
-          { label: 'NIGHT SHIFTS', render: r => r.c.nightShiftDays },
-          { label: 'BASIC', render: r => money(r.c.basic) },
-          { label: 'LATE / UT', render: r => <span className="negative">−{money(r.c.lateDed + r.c.underDed)}</span> },
-          { label: 'OT', render: r => money(r.c.otPay) },
-          { label: 'NIGHT DIFF', render: r => money(r.c.nightPay) },
-          { label: 'HOLIDAY', render: r => money(r.c.holidayPay) },
-          { label: 'ALLOWANCE', render: r => money(r.c.allowance) },
-          { label: 'SSS', render: r => money(r.c.sss) },
-          { label: 'PHILHEALTH', render: r => money(r.c.phil) },
-          { label: 'PAG-IBIG', render: r => money(r.c.pagibig) },
-          { label: 'EMPLOYER', render: r => money(remit(r.c)) },
-          { label: 'NET PAY', render: r => <strong>{money(r.c.net)}</strong> },
+          { label: 'SOURCE', render: r => heldIds.has(r.employeeId||r.id) ? <Badge tone="amber">On hold · review required</Badge> : <Badge tone={r.i.stored ? 'amber' : 'slate'}>{r.i.stored ? 'Updated' : 'Time In'}</Badge> },
+          { label: 'DUTY DAYS', render: r => heldIds.has(r.employeeId||r.id)?'—':r.c.calendarDays },
+          { label: 'NIGHT SHIFTS', render: r => heldIds.has(r.employeeId||r.id)?'—':r.c.nightShiftDays },
+          { label: 'BASIC', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.basic) },
+          { label: 'LATE / UT', render: r => heldIds.has(r.employeeId||r.id)?'—':<span className="negative">−{money(r.c.lateDed + r.c.underDed)}</span> },
+          { label: 'OT', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.otPay) },
+          { label: 'NIGHT DIFF', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.nightPay) },
+          { label: 'HOLIDAY', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.holidayPay) },
+          { label: 'ALLOWANCE', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.allowance) },
+          { label: 'SSS', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.sss) },
+          { label: 'PHILHEALTH', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.phil) },
+          { label: 'PAG-IBIG', render: r => heldIds.has(r.employeeId||r.id)?'—':money(r.c.pagibig) },
+          { label: 'EMPLOYER', render: r => heldIds.has(r.employeeId||r.id)?'—':money(remit(r.c)) },
+          { label: 'NET PAY', render: r => heldIds.has(r.employeeId||r.id)?<span>On hold</span>:<strong>{money(r.c.net)}</strong> },
           { label: '', render: r => <button className="table-link" onClick={() => { setSelected(r.employeeId||r.id); setTab('Computation') }}>{admin ? 'Update →' : 'View →'}</button> }
-        ]} rows={register} />
-        <div className="net-line"><span>Total net pay · {registerEmployeeCount} employees</span><strong>{branchTotalsNeedReview?'Review required':money(total('net'))}</strong></div>
-        <div className="remit-line"><span>Clinic remittance · not deducted</span><strong>{branchTotalsNeedReview?'Review required':money(register.reduce((a, r) => a + remit(r.c), 0))}</strong></div>
+        ]} rows={shownRegister} />
+        <div className="net-line"><span>{partialRegister?'Partial net pay':'Total net pay'} · {registerEmployeeCount} employees</span><strong>{money(total('net'))}</strong></div>
+        <div className="remit-line"><span>{partialRegister?'Partial clinic remittance':'Clinic remittance'} · not deducted</span><strong>{money(verifiedRegister.reduce((a, r) => a + remit(r.c), 0))}</strong></div>
         <p className="card-note">Employer share follows the employee contribution for this cutoff. PhilHealth and Pag-IBIG match. SSS employer is double, plus EC. SSS is on the 30th. PhilHealth and Pag-IBIG are on the 15th.</p>
       </Card>}
       {tab === 'Computation' && <div className="payroll-layout">
         <div className="payroll-form">
+          {current.auto.needsReview?.includes('saved payroll changed after attendance correction')&&<div className="notice-line" role="alert">Attendance changed after this payroll was saved and the saved values differ from automatic attendance. Compare them, then save a reviewed update with a reason or reset to Time In before issuing a payslip.</div>}
           <Card title="Employee and attendance inputs">
             <div className="form-grid">
               <Field label="Employee" value={selected} options={visible.map(x => [x.id, x.name + ' · ' + x.branch])} onChange={e => setSelected(e.target.value)} />
@@ -291,7 +297,7 @@ export function PayslipsPage({
   const current = payOf(employee, period, attendance, users, payrollInputs, {}, overtimeRequests, temporaryBranchEnabled ? branchMaster : undefined)
   const total = calc(employee, current, overrideFor(contributionOverrides, employee.id, period) || {}, 1, branchMaster, { payday: P?.half })
   const allocationCheck = temporaryBranchEnabled ? branchPayrollRows({employee,periodId:period,attendance,users,overtimeRequests,total,calculate:calc,branchMaster,hasManualAdjustment:hasPayrollAdjustment(payrollInputs.find(x=>x.employeeId===employee.id&&x.periodId===period),current.auto),homeBranchSnapshot:current.obHomeBranch}) : null
-  const payslipNeedsReview = temporaryBranchEnabled && (allocationCheck?.needsReview || current.auto.needsReview?.length > 0 || allocationCheck?.rows.some(row=>row.needsReview?.length > 0))
+  const payslipNeedsReview = current.auto.needsReview?.length > 0 || (temporaryBranchEnabled && (allocationCheck?.needsReview || allocationCheck?.rows.some(row=>row.needsReview?.length > 0)))
   const branchRows = temporaryBranchEnabled ? (allocationCheck?.rows || []).filter(row => !listAll || branch === 'All branches' || row.branch === branch) : [{branch:employee.branch,pay:total}]
   return (
     <>

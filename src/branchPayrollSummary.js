@@ -10,10 +10,11 @@ export function branchPayrollSummary({branches,employees,attendance,users,payrol
   for(const employee of employees.filter(e=>payrollEligibleForPeriod(e,periodId))) {
     const auto=periodInputsFromAttendance(employee,periodId,attendance,users,overtimeRequests,branchMaster)
     const stored=(payrollInputs||[]).find(x=>x.employeeId===employee.id&&x.periodId===periodId)
+    if(stored?.attendanceChanged&&hasPayrollAdjustment(stored,auto))auto.needsReview=[...auto.needsReview,'saved payroll changed after attendance correction']
     const input={...auto,...(stored||{}),ot:auto.ot,auto}
     const total=calculate(employee,input,overrideFor(contributionOverrides||[],employee.id,periodId)||{},1,branchMaster,{payday:period.half})
     const allocation=branchPayrollRows({employee,periodId,attendance,users,overtimeRequests,total,calculate,branchMaster,hasManualAdjustment:hasPayrollAdjustment(stored,auto),homeBranchSnapshot:stored?.obHomeBranch})
-    if(allocation.needsReview){
+    if(allocation.needsReview||auto.needsReview.length){
       const ids=new Set((users||[]).filter(u=>(u.employeeId||u.employee)===employee.id).map(u=>u.id))
       const own=(attendance||[]).filter(r=>r.date>=period.from&&r.date<=period.to&&(r.employeeId===employee.id||ids.has(r.userId)))
       for(const branch of branches)if(branch===employee.branch||own.some(r=>r.homeBranchAtMorning===branch||r.homeBranchAtNight===branch)||attendanceForBranch(own,branch).length)result.get(branch).needsReview=true

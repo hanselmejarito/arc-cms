@@ -123,7 +123,7 @@ export async function workspaceExtras(user: AuthedUser) {
     seeContrib ? prisma.contributionOverride.findMany({ orderBy: { createdAt: 'desc' } }) : Promise.resolve([] as ContributionOverride[]),
     payrollAdmin
       ? prisma.auditLog.findMany({
-        where: { action: 'Attendance correction', ...(user.allBranches ? {} : { branch: user.branchName || '' }) },
+        where: { action: { in: ['Attendance correction', 'Manual attendance recorded'] }, ...(user.allBranches ? {} : { branch: user.branchName || '' }) },
         orderBy: { createdAt: 'desc' },
         take: 200
       })
@@ -131,6 +131,26 @@ export async function workspaceExtras(user: AuthedUser) {
     seeOt ? prisma.overtimeRequest.findMany({ orderBy: { date: 'desc' } }) : Promise.resolve([] as OvertimeRequest[])
   ] as const)
   const inBranch = (b: string) => user.allBranches || b === user.branchName
+  const visiblePayrollInputs = payrollInputs.filter(row => payrollAdmin ? (user.allBranches || employees.some(e => e.id === row.employeeId && e.branch === user.branchName)) : row.employeeId === user.employeeId)
+  const relevantEmployees = [...new Set(visiblePayrollInputs.map(row => row.employeeId))]
+  const [payrollNames, attendanceEdits] = visiblePayrollInputs.length ? await Promise.all([
+    prisma.user.findMany({ where: { employeeId: { in: relevantEmployees } }, select: { id: true, name: true, employeeId: true } }),
+    prisma.auditLog.findMany({ where: { module: 'Attendance', OR: [{ action: { in: ['Attendance correction', 'Manual attendance recorded', 'Meal break reviewed'] } }, { action: { startsWith: 'Time In recorded at ' } }, { action: { startsWith: 'Time Out recorded at ' } }, { action: { startsWith: 'Night Time In recorded at ' } }, { action: { startsWith: 'Night Time Out recorded at ' } }], createdAt: { gte: new Date(Math.min(...visiblePayrollInputs.map(row => row.updatedAt.getTime()))) } }, select: { userId: true, action: true, record: true, time: true, createdAt: true } })
+  ]) : [[], []]
+  const payrollChangedAfterAttendance = (input: PayrollInput) => attendanceEdits.some(edit => {
+    if (edit.createdAt <= input.updatedAt) return false
+    const marker = / · \[employee:([^\]]+)\]$/.exec(edit.record)
+    const clean = edit.record.replace(/ · \[employee:[^\]]+\]$/, '')
+    const parts = clean.split(' · ')
+    const clockEvent = /^(Night )?Time (In|Out) recorded at /.test(edit.action)
+    const recordDate = clockEvent ? edit.time.slice(0,10) : edit.action === 'Meal break reviewed' ? attendance.find(a => a.id === parts[0])?.date : parts[0]
+    if (!recordDate || currentPayrollPeriod(recordDate) !== input.periodId) return false
+    if (marker) return marker[1] === input.employeeId
+    if (clockEvent) return payrollNames.some(person => person.employeeId === input.employeeId && person.id === edit.userId)
+    if (edit.action === 'Meal break reviewed') return attendance.some(a => a.id === parts[0] && a.user.employeeId === input.employeeId)
+    const name = parts.at(-1)
+    return payrollNames.some(person => person.employeeId === input.employeeId && person.name === name) || employees.some(person => person.id === input.employeeId && person.name === name)
+  })
   const nurseDuty = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? new Map((await nursesByDuty(prisma)).map(n=>[n.id,n.dutyBranch])) : null
   const schedules = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? await prisma.branchSchedule.findMany({orderBy:{effectiveFrom:'desc'}}) : []
   return {
@@ -144,11 +164,7 @@ export async function workspaceExtras(user: AuthedUser) {
     employees: employees.filter(e => inBranch(e.branch) || e.id === user.employeeId || (!!nurseDuty?.get(e.id) && inBranch(nurseDuty.get(e.id)!))).map(e => ({ ...employeeClient(e), ...(nurseDuty?.has(e.id) ? { dutyBranch: nurseDuty.get(e.id) } : {}), ...(!payrollAdmin ? { referenceNumber: undefined, employmentClassification: undefined, workArrangement: undefined } : {}), ...(!payrollAdmin && e.id !== user.employeeId ? { rate: undefined, hours: undefined, officer: undefined, payroll: undefined, payrollEligibilityHistory: undefined, benefits: undefined, email: undefined, logins: undefined } : {}) })),
     attendance: attendance.map(attendanceClient),
     users: users.map(userClient),
-    payrollInputs: payrollInputs.filter(row => {
-      if (!payrollAdmin) return row.employeeId === user.employeeId
-      if (user.allBranches) return true
-      return employees.some(e => e.id === row.employeeId && e.branch === user.branchName)
-    }).map(payrollInputClient),
+    payrollInputs: visiblePayrollInputs.map(row => ({ ...payrollInputClient(row), attendanceChanged: payrollChangedAfterAttendance(row) })),
     contributionOverrides: contributionOverrides.filter(row => {
       if (!payrollAdmin) return row.employeeId === user.employeeId
       if (user.allBranches) return true
@@ -1279,7 +1295,6 @@ opsRouter.post('/attendance/in', requirePage('attendance'), async (req, res) => 
   const user = req.user!
   const instant = new Date(), date = clinicDate(instant), at = clinicTime(instant)
   if (NO_CLOCK_ROLES.includes(user.role)) return deny(res, 'Superadmin does not Time In')
-  if (process.env.TEMPORARY_BRANCH_ENABLED === 'true' && await prisma.attendance.findFirst({ where: { userId:user.id, date:{lt:date}, OR:[{clockIn:{not:''},clockOut:''},{nightClockIn:{not:''},nightClockOut:''}] }, select:{id:true} })) return deny(res, 'A previous duty is still open. Ask an administrator to correct it.', 409)
   const existing = await prisma.attendance.findUnique({ where: { userId_date: { userId: user.id, date } } })
   if (existing?.clockIn) return deny(res, 'Time In already recorded', 409)
   if (existing?.nightClockIn) return deny(res, 'Morning Time In cannot start after night duty.', 409)
@@ -1328,7 +1343,6 @@ opsRouter.post('/attendance/out', requirePage('attendance'), async (req, res) =>
 opsRouter.post('/attendance/night/in', requirePage('attendance'), async (req, res) => {
   const user = req.user!, instant = new Date(), date = clinicDate(instant), at = clinicTime(instant)
   if (NO_CLOCK_ROLES.includes(user.role) || !user.employeeId) return deny(res, 'An employee login is required.', 400)
-  if (process.env.TEMPORARY_BRANCH_ENABLED === 'true' && await prisma.attendance.findFirst({ where: { userId:user.id, date:{lt:date}, OR:[{clockIn:{not:''},clockOut:''},{nightClockIn:{not:''},nightClockOut:''}] }, select:{id:true} })) return deny(res, 'A previous duty is still open. Ask an administrator to correct it.', 409)
   const emp = await prisma.employee.findUnique({ where: { id: user.employeeId } })
   if (!emp) return deny(res, 'An employee record is required.', 403)
   const dutyBranchName = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? String(req.body.branch || emp.branch) : emp.branch
@@ -1474,7 +1488,7 @@ opsRouter.post('/attendance/correct-branch', requireAny('attendance'), async (re
       const data = f.shift === 'morning' ? { branch: f.branch, corrected: true, reviewedBreakMinutes: null, breakReviewedAt: null, breakReviewedBy: null } : { nightBranch: f.branch, corrected: true }
       const changed = await tx.attendance.updateMany({ where, data })
       if (!changed.count) throw new Error('Attendance changed. Reload and try again.')
-      const entry = await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Attendance', action: 'Attendance correction', record: f.date + ' · ' + (f.shift === 'morning' ? 'Morning branch' : 'Night branch') + ' · ' + row.user.name, oldValue: original, newValue: f.branch + ' · ' + f.reason, branch: f.branch, time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent } })
+      const entry = await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Attendance', action: 'Attendance correction', record: f.date + ' · ' + (f.shift === 'morning' ? 'Morning branch' : 'Night branch') + ' · ' + row.user.name + (row.user.employeeId ? ' · [employee:' + row.user.employeeId + ']' : ''), oldValue: original, newValue: f.branch + ' · ' + f.reason, branch: f.branch, time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent } })
       return { attendance: await tx.attendance.findUniqueOrThrow({ where: { id: row.id } }), entry }
     })
     return res.json({ attendance: attendanceClient({ ...saved.attendance, user: row.user }), correction: attendanceCorrectionClient(saved.entry) })
@@ -1482,6 +1496,51 @@ opsRouter.post('/attendance/correct-branch', requireAny('attendance'), async (re
     if (err instanceof Error && err.message.startsWith('Attendance changed')) return deny(res, err.message, 409)
     throw err
   }
+})
+
+const manualAttendanceSchema = z.object({
+  userId: z.string().min(1), date: dateStr, branch: z.string().trim().min(1),
+  shift: z.enum(['morning', 'night']), timeIn: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  timeOut: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), reason: z.string().trim().min(1).max(500)
+})
+opsRouter.post('/attendance/manual', requirePage('attendance'), async (req, res) => {
+  if (!PEOPLE_ADMINS.includes(req.user!.role as typeof PEOPLE_ADMINS[number])) return deny(res, 'Only Admin or Superadmin can add manual attendance.', 403)
+  const parsed = manualAttendanceSchema.safeParse(req.body)
+  if (!parsed.success) return deny(res, 'Enter the employee, date, branch, shift, times and reason.', 400)
+  const input = parsed.data
+  const validDate = new Date(input.date + 'T00:00:00Z')
+  if (Number.isNaN(validDate.getTime()) || validDate.toISOString().slice(0,10) !== input.date || input.date > clinicDate()) return deny(res, 'Enter a valid date that is not in the future.', 400)
+  if (input.timeOut <= input.timeIn) return deny(res, 'Time Out must be after Time In on the same day.', 400)
+  if (input.date === clinicDate() && input.timeOut > clinicTime()) return deny(res, 'Time Out cannot be in the future.', 400)
+  const [target, branchRow] = await Promise.all([
+    prisma.user.findUnique({ where: { id: input.userId }, include: { employee: true } }),
+    prisma.branch.findUnique({ where: { name: input.branch } })
+  ])
+  if (!target || !target.employee || NO_CLOCK_ROLES.includes(target.role)) return deny(res, 'Select an employee with an attendance account.', 400)
+  if (!branchRow) return deny(res, 'Select a valid branch.', 400)
+  if (input.shift === 'night' && !await branchNightAt(prisma, branchRow, input.date)) return deny(res, 'Night duty is not enabled for this branch on this date.', 400)
+  const emp = target.employee, night = input.shift === 'night', now = new Date()
+  const result = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'manual-attendance:' + input.userId + ':' + input.date}))`
+    const existing = await tx.attendance.findUnique({ where: { userId_date: { userId: input.userId, date: input.date } } })
+    if (existing && (night ? existing.nightClockIn || existing.nightClockOut || (existing.clockIn && !existing.clockOut) || (existing.clockOut && input.timeIn < existing.clockOut) : existing.clockIn || existing.clockOut || (existing.nightClockIn && input.timeOut > existing.nightClockIn))) return null
+    const details = night ? { nightClockIn: input.timeIn, nightClockOut: input.timeOut, nightBranch: input.branch, homeBranchAtNight: emp.branch, roleAtNight: emp.role, rateAtNight: emp.rate, officerAtNight: emp.officer, benefitsAtNight: emp.benefits } : { clockIn: input.timeIn, clockOut: input.timeOut, branch: input.branch, homeBranchAtMorning: emp.branch, roleAtMorning: emp.role, rateAtMorning: emp.rate, officerAtMorning: emp.officer, benefitsAtMorning: emp.benefits }
+    let row
+    if (existing) {
+      const updated = await tx.attendance.updateMany({ where: { id: existing.id, clockIn: existing.clockIn, clockOut: existing.clockOut, nightClockIn: existing.nightClockIn, nightClockOut: existing.nightClockOut }, data: { ...details, corrected: true } })
+      if (!updated.count) return null
+      row = await tx.attendance.findUniqueOrThrow({ where: { id: existing.id } })
+    } else {
+      row = await tx.attendance.create({ data: { id: 'ATT-' + randomUUID(), userId: input.userId, date: input.date, branch: input.branch, source: 'Manual entry', corrected: true, device: 'Manual attendance entry', ...details } })
+    }
+    const entry = await tx.auditLog.create({ data: { userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')', module: 'Attendance', action: 'Manual attendance recorded', record: input.date + ' · ' + target.name + ' · [employee:' + target.employeeId + ']', oldValue: 'No ' + input.shift + ' shift recorded', newValue: JSON.stringify({ shift: input.shift, timeIn: input.timeIn, timeOut: input.timeOut, reason: input.reason }), branch: input.branch, time: clinicDate(now) + ' · ' + clinicTime(now), device: req.userAgent } })
+    return { row, entry }
+  }).catch(error => {
+    if ((error as { code?: string })?.code === 'P2002') return null
+    throw error
+  })
+  if (!result) return deny(res, 'This shift already exists or overlaps another shift. Review attendance and use correction if needed.', 409)
+  return res.json({ attendance: attendanceClient({ ...result.row, user: { employeeId: target.employeeId, name: target.name } }), correction: attendanceCorrectionClient(result.entry) })
 })
 
 opsRouter.post('/attendance/correct', requireAny('attendance'), async (req, res) => {
@@ -1495,6 +1554,9 @@ opsRouter.post('/attendance/correct', requireAny('attendance'), async (req, res)
   const dutyBranch = nightCorrection && process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? (row?.nightBranch || row?.branch) : row?.branch
   if (nightCorrection && (!row || (process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? !row.nightClockIn : !['Guimba', 'Cabanatuan'].includes(row.branch)))) return deny(res, 'A recorded night duty is required before correcting night attendance.', 400)
   if (row && !req.user!.allBranches && dutyBranch !== req.user!.branchName) return deny(res, 'This is not your branch.', 403)
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(parsed.data.updated)) return deny(res, 'Enter a valid time.', 400)
+  if (row && k === 'clockIn' && row.clockOut && parsed.data.updated >= row.clockOut) return deny(res, 'Time In must be before Time Out.', 400)
+  if (row && k === 'clockOut' && (!row.clockIn || parsed.data.updated <= row.clockIn)) return deny(res, 'Time Out must be after Time In.', 400)
   if (k.startsWith('night') && !/^([01]\d|2[0-3]):[0-5]\d$/.test(parsed.data.updated)) return deny(res, 'Enter a valid time.', 400)
   if (row && k === 'nightClockIn' && row.nightClockOut && parsed.data.updated >= row.nightClockOut) return deny(res, 'Night Time In must be before Night Time Out.', 400)
   if (row && k === 'nightClockOut' && (!row.nightClockIn || parsed.data.updated <= row.nightClockIn)) return deny(res, 'Night Time Out must be after Night Time In.', 400)
@@ -1524,7 +1586,7 @@ opsRouter.post('/attendance/correct', requireAny('attendance'), async (req, res)
   const entry = await audit(req, {
     module: 'Attendance',
     action: 'Attendance correction',
-    record: parsed.data.date + ' · ' + parsed.data.field + ' · ' + (target?.name || 'Unknown staff'),
+    record: parsed.data.date + ' · ' + parsed.data.field + ' · ' + (target?.name || 'Unknown staff') + (target?.employeeId ? ' · [employee:' + target.employeeId + ']' : ''),
     oldValue: original,
     newValue: parsed.data.updated + ' · ' + parsed.data.reason,
     branch: nightCorrection && process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? (saved.nightBranch || saved.branch) : saved.branch

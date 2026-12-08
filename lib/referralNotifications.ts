@@ -7,7 +7,7 @@ export async function recordReferralNotification(tx: Prisma.TransactionClient, r
   const users = await tx.user.findMany({ where: { status: 'Active' }, select: { id: true, role: true, branchName: true, employeeId: true } })
   const eligible = users.filter(user => canPage(user.role, 'referrals'))
   const duties = process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? await tx.attendance.findMany({
-    where: { userId: { in: eligible.filter(user => user.employeeId && !ALL_BRANCH_ROLES.includes(user.role)).map(user => user.id) }, OR: [{ clockIn: { not: '' }, clockOut: '' }, { nightClockIn: { not: '' }, nightClockOut: '' }] },
+    where: { userId: { in: eligible.filter(user => user.employeeId && !ALL_BRANCH_ROLES.includes(user.role)).map(user => user.id) }, date: clinicDate(), OR: [{ clockIn: { not: '' }, clockOut: '' }, { nightClockIn: { not: '' }, nightClockOut: '' }] },
     orderBy: { date: 'desc' }
   }) : []
   const recipients = eligible.filter(user => {

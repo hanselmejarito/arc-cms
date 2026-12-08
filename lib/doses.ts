@@ -1,6 +1,6 @@
 import type { Encounter, Payment, PrismaClient } from '@prisma/client'
 import { servicingBranch } from './auth.js'
-import { DAY_LABEL, NURSE_ROLE, protocolOf } from './clinical.js'
+import { clinicDate, clinicTime, DAY_LABEL, NURSE_ROLE, protocolOf } from './clinical.js'
 import { nextId } from './ids.js'
 import { applyConsume, doseUses } from './inventory.js'
 import { auditSavedSignatureUse, resolveStaffSignature } from './staffSignatures.js'
@@ -65,8 +65,10 @@ export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, b
   const advised = idPep && input.day === 'D7' ? 'Day 21/28 · optional' : idPep && input.day === 'D28' ? 'Optional dose recorded' : next ? (DAY_LABEL[next[0]] || next[0]) + ' · ' + addDaysUtc(anchor, next[1]) : 'Series complete'
   const servicing = servicingBranch(enc)
   const uses = doseUses(input.dose, enc.vaccine)
+  const recordedAt = new Date(), lateEntry = input.date < clinicDate(recordedAt)
   const consumed = await applyConsume(tx, enc.brand, servicing, uses, input.batch || undefined, input.stockLineId || undefined)
   if ('error' in consumed) throw new Error(consumed.error)
+  if (lateEntry && consumed.line.date !== clinicDate(recordedAt)) throw new Error('Inventory shift is not current. Ask Admin to review inventory before recording a late dose.')
   const created = await tx.dose.create({
     data: {
       id: enc.id + '-' + input.day,
@@ -91,8 +93,8 @@ export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, b
   const movement = await tx.movement.create({
     data: {
       id: await nextId(tx.movement, 'MOV-', 4),
-      date: input.date,
-      time: input.time,
+      date: lateEntry ? clinicDate(recordedAt) : input.date,
+      time: lateEntry ? clinicTime(recordedAt) : input.time,
       by,
       shift: consumed.line.shift,
       item: enc.brand,
@@ -103,7 +105,7 @@ export async function createDoseInTx(tx: Tx, enc: Encounter, input: DoseInput, b
       batch: consumed.line.batch,
       stockLineId: consumed.line.id,
       ref: enc.registry,
-      reason: 'Treatment usage'
+      reason: lateEntry ? 'Late entry · administered ' + input.date + ' ' + input.time + ' · posted to current inventory shift; reconcile the earlier shift if needed' : 'Treatment usage'
     }
   })
   return { created, consumed, movement }
