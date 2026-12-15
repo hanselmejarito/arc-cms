@@ -10,7 +10,7 @@ if (!dbUrl || new URL(dbUrl).pathname !== '/arc_clinic_test') {
 }
 
 async function call(method: string, path: string, body?: object, cookie?: string) {
-  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  const headers: Record<string, string> = { 'content-type': 'application/json', origin: 'http://localhost:3000', 'x-arc-request': '1' }
   if (cookie) headers.cookie = cookie
   const request = new NextRequest('http://localhost:3000' + path, {
     method,

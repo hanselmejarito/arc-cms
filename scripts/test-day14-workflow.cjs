@@ -35,7 +35,7 @@ const reportedDose = { encounterId: 'test', day: 'D14', date: '2026-11-15', anim
 assert.equal(client.registryRows([reportCase], [...base, reportedDose], [patient])[0].d14, '2026-11-15')
 async function checkStockPath() {
   const consumed = []
-  const dose = load('lib/doses.ts', { '../src/doseSide.js': load('src/doseSide.js'), './auth.js': { servicingBranch: () => 'Guimba' }, './clinical.js': server, './ids.js': { nextId: async () => 'movement' }, './inventory.js': { doseUses: () => 2, applyConsume: async (_tx, item, branch, uses, batch) => { consumed.push({ item, branch, uses, batch }); return { line: { batch, shift: 'MS' }, vials: 0 } } }, './staffSignatures.js': {}, './nurseDuty.js': {} })
+  const dose = load('lib/doses.ts', { '../src/doseSide.js': load('src/doseSide.js'), './auth.js': { servicingBranch: () => 'Guimba' }, './clinical.js': server, './ids.js': { nextId: async () => 'movement' }, './inventory.js': { doseUses: () => 2, applyConsume: async (_tx, item, branch, uses, batch) => { consumed.push({ item, branch, uses, batch }); return { line: { batch, shift: 'MS', date: server.clinicDate(new Date()) }, vials: 0 } } }, './staffSignatures.js': {}, './nurseDuty.js': {} })
   const stored = []
   let updates = 0
   const tx = { dose: { create: async x => { stored.push(x.data); return x.data } }, encounter: { update: async () => { updates++; return {} } }, movement: { create: async x => x.data } }

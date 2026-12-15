@@ -54,7 +54,7 @@ Snapshot: 10 December 2026 (Asia/Manila). Based on local code and prior conversa
 - Admission registry has treatment type and status filters. Patient demographics counts distinct patients in originating admissions for the selected branch/period, using age at the first qualifying admission in that period. Distinguish patient count from admission or transaction count.
 - Stock transaction history defaults to all items in the selected branch, with item filtering. Vials and multi-dose injection uses are separate; `0` vials does not imply zero injection uses.
 - The client wants existing labels/design preserved where possible, including `Day 21/28`; scheduled reference remains Day 28.
-- Login accepts username/email case-insensitively. Password values are not to be exposed or transformed. Patient searchable dropdowns should float above surrounding form content and display only the information appropriate for that screen.
+- Login accepts username/email case-insensitively. Passwords are converted to uppercase before hashing and verification; never expose password values. Patient searchable dropdowns should float above surrounding form content and display only the information appropriate for that screen.
 
 ## Verification and open work
 

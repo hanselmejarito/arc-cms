@@ -2,13 +2,14 @@
 import 'dotenv/config'
 import argon2 from 'argon2'
 import { PrismaClient } from '@prisma/client'
+import { normalizePassword } from '../lib/password.js'
 import {
   attendanceForEmployee, branchCodes, branchMaster, doses, employees, encounters, financeEntries,
   inventory, ledger, patients, payments, progressNotes, receivedReport, referrals, refunds
 } from '../src/data.js'
 
 const prisma = new PrismaClient()
-const DEMO_PASSWORD = 'Demo@2026'
+const DEMO_PASSWORD = 'DEMO@2026'
 const clinicOnly = process.argv.includes('--clinic')
 const production = process.env.NODE_ENV === 'production'
 const clinicPassword = process.env.SEED_ADMIN_PASSWORD || ''
@@ -35,7 +36,7 @@ async function main() {
   if ((existingBranches > 0 || existingUsers > 0 || existingPatients > 0) && !process.argv.includes('--reset')) {
     throw new Error('Database already has clinic data. Refusing to reseed without --reset.')
   }
-  const clinicPasswordHash = clinicOnly ? await argon2.hash(clinicPassword) : null
+  const clinicPasswordHash = clinicOnly ? await argon2.hash(normalizePassword(clinicPassword)) : null
   await prisma.$transaction(async tx => {
     await tx.branchSchedule.deleteMany()
     await tx.otherTreatmentPayment.deleteMany()
@@ -439,7 +440,7 @@ async function main() {
     })
   }
 
-  console.log('Seeded ARC clinic · demo password Demo@2026')
+  console.log('Seeded ARC clinic · demo password DEMO@2026')
   console.log('  superadmin@arc.clinic (Superadmin) · nurse@arc.local (Nurse / Guimba) · po@arc.local')
 }
 

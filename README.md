@@ -24,9 +24,9 @@ Open http://localhost:3000.
 
 ### Seed accounts
 
-`npm run seed:clinic` creates an empty clinic with username `SUPERADMIN` and the password supplied in `SEED_ADMIN_PASSWORD` (at least 16 characters). Add real staff and stock before recording treatments. Signing in does not record attendance; employees use **Time In** / **Time Out**.
+`npm run seed:clinic` creates an empty clinic with username `SUPERADMIN` and the password supplied in `SEED_ADMIN_PASSWORD` (at least 16 characters). Passwords are converted to uppercase before storage and login verification. Add real staff and stock before recording treatments. Signing in does not record attendance; employees use **Time In** / **Time Out**.
 
-For sample records, run `npm run seed:demo` only on a disposable local database. Both database URLs must point to localhost. Demo accounts include `nurse@arc.local`, `po@arc.local`, and `secretary@arc.local`; other seeded employees use `{firstname}@arc.local`. The demo password is `Demo@2026`. Both seed commands refuse to overwrite existing clinic data unless `--reset` is explicitly passed.
+For sample records, run `npm run seed:demo` only on a disposable local database. Both database URLs must point to localhost. Demo accounts include `nurse@arc.local`, `po@arc.local`, and `secretary@arc.local`; other seeded employees use `{firstname}@arc.local`. The demo password is `DEMO@2026`. Both seed commands refuse to overwrite existing clinic data unless `--reset` is explicitly passed.
 
 Set `POSTGRES_PASSWORD` in `.env` to a unique value and use the same URL-encoded password in both database URLs. Changing this variable does not change the password of an existing PostgreSQL volume; rotate that password separately before changing connection strings. Docker publishes the local database only on loopback.
 

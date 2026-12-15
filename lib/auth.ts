@@ -4,6 +4,7 @@ import { prisma } from './prisma.js'
 import { ALL_BRANCH_ROLES, canPage, clinicDate } from './clinical.js'
 import { dutyAccessBranch } from './dutyAccess.js'
 import type { Guard } from './router.js'
+import { normalizePassword } from './password.js'
 
 export const COOKIE = 'arc_session'
 export { canPage }
@@ -24,8 +25,8 @@ export type AuthedUser = {
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 export const newToken = () => randomBytes(32).toString('hex')
-export const hashPassword = (password: string) => argon2.hash(password)
-export const verifyPassword = (hash: string, password: string) => argon2.verify(hash, password)
+export const hashPassword = (password: string) => argon2.hash(normalizePassword(password))
+export const verifyPassword = (hash: string, password: string) => argon2.verify(hash, normalizePassword(password))
 
 export function cookieOpts(remember: boolean) {
   return {

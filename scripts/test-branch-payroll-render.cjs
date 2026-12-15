@@ -37,7 +37,8 @@ assert.equal((homePayslip.match(/class="payslip-sheet"/g)||[]).length,1)
 
 
 const marked=renderToStaticMarkup(React.createElement(pages.PayrollPage,{branch:'All branches',role:'Admin',employees:[e],attendance,users:[],payrollInputs:[{employeeId:'E',periodId:data.payPeriods[0].id,days:2}],contributionOverrides:[],overtimeRequests:[],temporaryBranchEnabled:true,notify:()=>{}}))
-assert.match(marked,/Branch payroll requires Admin review/)
+assert.match(marked,/Partial payroll: Test Staff is on hold pending review and excluded from totals, print and download/)
+assert.match(marked,/Partial net pay · 0 employees/)
 const hr=load('src/screens/HrPrint.jsx',{'../clinicName':clinic,'../components':components,'../data':data,'../dutyAllocation':allocation,'../xlsxExport':{}})
 const attendanceHtml=renderToStaticMarkup(React.createElement(hr.AttendancePrint,{employees:[e],attendance,users:[],period:data.payPeriods[0],overtimeRequests:[],temporaryBranchEnabled:true,branchFilter:'All branches'}))
 assert.match(attendanceHtml,/Paniqui branch/);assert.match(attendanceHtml,/Guimba branch/)
