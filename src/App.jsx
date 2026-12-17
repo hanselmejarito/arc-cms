@@ -116,7 +116,28 @@ export default function App(){
  React.useEffect(()=>{if(!allNotificationsOpen)return;loadAllNotifications();const timer=setInterval(()=>{if(document.visibilityState==='visible')loadAllNotifications()},300000);return()=>clearInterval(timer)},[allNotificationsOpen,loadAllNotifications])
  const patientRef=React.useRef(route.patientId||'')
  const navRef=React.useRef(null)
- React.useEffect(()=>{const nav=navRef.current;const active=nav?.querySelector('.nav-link.active');if(!nav||!active)return;const top=active.offsetTop,bottom=top+active.offsetHeight;if(top<nav.scrollTop)nav.scrollTop=Math.max(0,top-8);else if(bottom>nav.scrollTop+nav.clientHeight)nav.scrollTop=bottom-nav.clientHeight+8},[page,logged,sidebar])
+ const groupKey=user?.id ? 'arc-nav-groups:'+user.id : null
+ const [expanded,setExpanded]=React.useState({})
+ const activePage=page==='profile'?'patients':page
+ const activeGroup=nav.find(g=>g.items.some(([id])=>id===activePage))?.group
+ React.useEffect(()=>{
+   let saved={}
+   try { if(groupKey) saved=JSON.parse(localStorage.getItem(groupKey)||'{}') } catch {}
+   setExpanded({...saved,[activeGroup]:true})
+ },[groupKey,page,activeGroup])
+ const toggleGroup=name=>{
+   const next={...expanded,[name]:!expanded[name]}
+   setExpanded(next)
+   try { if(groupKey) localStorage.setItem(groupKey,JSON.stringify(next)) } catch {}
+ }
+ React.useEffect(()=>{
+   const list=navRef.current
+   const active=list?.querySelector('.nav-link.active')
+   if(!active?.offsetHeight)return
+   const item=active.getBoundingClientRect(), bounds=list.getBoundingClientRect()
+   if(item.top<bounds.top)list.scrollTop+=item.top-bounds.top-8
+   else if(item.bottom>bounds.bottom)list.scrollTop+=item.bottom-bounds.bottom+8
+ },[page,logged,sidebar,mobile,expanded[activeGroup]])
  const [patientId,setPatientState]=React.useState(route.patientId||'')
  const setPatientId=id=>{patientRef.current=id||'';setPatientState(id||'')}
  const [encounterId,setEncounterId]=React.useState(null)
@@ -231,7 +252,22 @@ export default function App(){
   <aside id="workspace-navigation" className={'sidebar '+(mobile?'mobile-open':'')}>
    <div className="brand"><div className="brand-mark"><BrandLogo/></div><div><strong>ARC</strong><small>ANTI RABIES CLINIC</small></div><PartnerLogo/><button className="sidebar-close" aria-label="Close navigation" onClick={()=>setMobile(false)}><X size={18}/></button></div>
    <BranchMenu sidebar branch={branch} setBranch={setBranch} locked={branchLocked} onPick={()=>setMobile(false)} branchMaster={branchMaster}/>
-   <nav className="side-nav" ref={navRef}>{nav.map(group=>{const items=group.items.filter(([id])=>can(role,id));return items.length?<div className="nav-group" key={group.group}><div className="nav-label">{group.group}</div>{items.map(([id,label,Icon])=><button key={id} className={'nav-link '+(page===id||page==='profile'&&id==='patients'?'active':'')+(navigationPending&&navigationTarget===id?' pending':'')} aria-busy={navigationPending&&navigationTarget===id||undefined} disabled={navigationPending&&navigationTarget===id} onClick={()=>go(id)}><Icon size={18}/><span>{label}</span>{id==='alerts'&&alertCount>0&&<span className="nav-count">{alertCount}</span>}</button>)}</div>:null})}</nav>
+   <nav className="side-nav" aria-label="Workspace" ref={navRef}>{nav.map(({group,items:links})=>{
+     const items=links.filter(([id])=>can(role,id))
+     if(!items.length)return null
+     const single=items.length===1
+     const open=single||!!expanded[group]
+     const listId='nav-'+links[0][0]
+     return <div className="nav-group" key={group}>
+       {single?<div className="nav-label">{group}</div>:
+         <button type="button" className="nav-label group-toggle" aria-expanded={open} aria-controls={listId} onClick={()=>toggleGroup(group)}>
+           {group}{open?<ChevronDown size={15}/>:<ChevronRight size={15}/>}
+         </button>}
+       <div id={listId} className={open?'nav-items':'nav-items folded'}>
+         {items.map(([id,label,Icon])=><button key={id} title={label} aria-label={label} aria-current={activePage===id?'page':undefined} className={'nav-link '+(page===id||page==='profile'&&id==='patients'?'active':'')+(navigationPending&&navigationTarget===id?' pending':'')} aria-busy={navigationPending&&navigationTarget===id||undefined} disabled={navigationPending&&navigationTarget===id} onClick={()=>go(id)}><Icon size={18}/><span>{label}</span>{id==='alerts'&&alertCount>0&&<span className="nav-count">{alertCount}</span>}</button>)}
+       </div>
+     </div>
+   })}</nav>
    <div className="sidebar-bottom"><button className="collapse-button" onClick={()=>setSidebar(!sidebar)} title={sidebar?'Collapse sidebar':'Expand sidebar'} aria-label={sidebar?'Collapse sidebar':'Expand sidebar'}>{sidebar?<PanelLeftClose size={17}/>:<PanelLeftOpen size={17}/>}<span>{sidebar?'Collapse sidebar':'Expand sidebar'}</span></button></div>
   </aside>
   <div className="main-shell"><header className="topbar"><div className="top-left"><button className="mobile-menu" aria-label="Open navigation" aria-expanded={mobile} aria-controls="workspace-navigation" onClick={()=>setMobile(true)}><Menu size={21}/></button><div className="header-logo"><BrandLogo/></div><PartnerLogo className="brand-partner header-partner"/><div className="breadcrumb"><span>Workspace</span><ChevronRight size={14}/><strong>{page==='profile'?'Patient Profile':titles[page]}</strong></div></div><div className="top-right"><form className="global-search" onSubmit={submitSearch}><button type="submit" aria-label="Search patients"><Search size={17}/></button><input ref={searchRef} value={searchText} onChange={e=>setSearchText(e.target.value)} aria-label="Search patients" placeholder="Search name, registry no., contact..." disabled={!can(role,'patients')}/><kbd>Ctrl / ⌘ K</kbd></form><BranchMenu branch={branch} setBranch={setBranch} locked={branchLocked} branchMaster={branchMaster}/><ThemeToggle theme={theme} setTheme={setTheme}/><div className="header-pop" ref={notificationsRef}><button type="button" className="icon-button" onClick={()=>{if(!notifications)syncNotifications();setNotifications(v=>!v)}} aria-label={'Notifications'+(unreadNotifications?' · '+unreadNotifications+' unread':'')} aria-expanded={notifications}><Bell size={18}/></button>{unreadNotifications>0&&<i className="notification-dot"/>}{notifications&&<div className="popover notifications"><div className="notification-heading"><strong>Notifications</strong>{unreadNotifications>0&&<button type="button" onClick={()=>markNotificationsRead(null).catch(()=>{})}>Mark all read</button>}</div><div className="notification-tabs" role="group" aria-label="Filter notifications"><button type="button" className={notificationFilter==='all'?'active':''} aria-pressed={notificationFilter==='all'} onClick={()=>setNotificationFilter('all')}>All</button><button type="button" className={notificationFilter==='unread'?'active':''} aria-pressed={notificationFilter==='unread'} onClick={()=>setNotificationFilter('unread')}>Unread{unreadNotifications>0?' ('+unreadNotifications+')':''}</button></div><p className="notification-status" role="status">{notificationStatus==='loading'?'Checking for updates…':notificationStatus==='error'?'Unable to refresh notifications. Please try again.':'Updates while the app is open · In-app only'}</p>{notificationStatus==='error'&&<button type="button" onClick={syncNotifications}>Try again</button>}{(notificationFilter==='unread'?notificationUnreadItems:notificationItems).map(item=><NotificationEntry key={item.id} item={item} onOpen={openNotification}/>)}{!(notificationFilter==='unread'?notificationUnreadItems:notificationItems).length&&notificationStatus==='updated'&&<p>{notificationFilter==='unread'?'No unread notifications.':'No notifications for this branch yet.'}</p>}<button type="button" className="notification-see-all" onClick={()=>{setNotifications(false);setAllNotificationsOpen(true)}}>See all notifications</button></div>}</div><div className="header-pop"><button className="avatar-button" onClick={()=>setProfileMenu(!profileMenu)}><span className="avatar">{(user?.name||'?').split(' ').map(x=>x[0]).join('').slice(0,2)}</span><span className="avatar-text"><strong>{user?.name}</strong><small>{role}</small></span><ChevronDown size={15}/></button>{profileMenu&&<div className="popover profile-pop"><strong>{user?.email}</strong><p className="card-note">{role}{user?.branchName?' · '+user.branchName:' · all branches'}</p>{role==='Nurse'&&<button type="button" onClick={()=>{setProfileMenu(false);setMyProfile(true)}}>My profile</button>}<button className="logout" onClick={signOut}><LogOut size={15}/> Sign out</button></div>}</div></div></header>

@@ -622,6 +622,24 @@ html.print-admission .soap-signature-overlay{max-width:30mm;max-height:16mm}
   .section-actions { max-width: 100%; }
 }
 .dashboard-empty { margin: 0; padding: 18px 0; font-size: 14px; color: inherit; }
+.side-nav .nav-group { margin: 6px 0; }
+.nav-label.group-toggle {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; padding: 10px; margin: 0; min-height: 42px;
+  border: 0; border-radius: 8px; background: transparent;
+  text-align: left; letter-spacing: .08em; color: #526e71;
+}
+.group-toggle:hover, .group-toggle:focus-visible { background: #16827e15; }
+.nav-items.folded { display: none; }
+@media screen and (min-width: 1051px) {
+  .sidebar-collapsed .nav-label.group-toggle { display: none; }
+  .sidebar-collapsed .nav-items.folded { display: block; }
+}
+@media screen and (max-width: 1050px) {
+  .sidebar-collapsed .nav-label.group-toggle { display: flex; }
+  .sidebar .brand { padding-inline: 12px; gap: 6px; }
+  .sidebar .brand small { font-size: 10px; letter-spacing: .04em; }
+}
 @media screen and (max-width: 1050px) {
   .sidebar { height: 100dvh; }
   .sidebar:not(.mobile-open) { visibility: hidden; }
