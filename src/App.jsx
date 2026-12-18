@@ -118,14 +118,28 @@ export default function App(){
  const navRef=React.useRef(null)
  const groupKey=user?.id ? 'arc-nav-groups:'+user.id : null
  const [expanded,setExpanded]=React.useState({})
+ const [compactNav,setCompactNav]=React.useState(false)
+ const [compactGroup,setCompactGroup]=React.useState(null)
  const activePage=page==='profile'?'patients':page
  const activeGroup=nav.find(g=>g.items.some(([id])=>id===activePage))?.group
+ React.useEffect(()=>{
+   const viewport=window.matchMedia('(max-width: 1050px)')
+   const update=()=>setCompactNav(viewport.matches)
+   update()
+   viewport.addEventListener('change',update)
+   return ()=>viewport.removeEventListener('change',update)
+ },[])
  React.useEffect(()=>{
    let saved={}
    try { if(groupKey) saved=JSON.parse(localStorage.getItem(groupKey)||'{}') } catch {}
    setExpanded({...saved,[activeGroup]:true})
+   setCompactGroup(activeGroup)
  },[groupKey,page,activeGroup])
  const toggleGroup=name=>{
+   if(compactNav){
+     setCompactGroup(current=>current===name?null:name)
+     return
+   }
    const next={...expanded,[name]:!expanded[name]}
    setExpanded(next)
    try { if(groupKey) localStorage.setItem(groupKey,JSON.stringify(next)) } catch {}
@@ -137,7 +151,7 @@ export default function App(){
    const item=active.getBoundingClientRect(), bounds=list.getBoundingClientRect()
    if(item.top<bounds.top)list.scrollTop+=item.top-bounds.top-8
    else if(item.bottom>bounds.bottom)list.scrollTop+=item.bottom-bounds.bottom+8
- },[page,logged,sidebar,mobile,expanded[activeGroup]])
+ },[page,logged,sidebar,mobile,expanded[activeGroup],compactNav,compactGroup])
  const [patientId,setPatientState]=React.useState(route.patientId||'')
  const setPatientId=id=>{patientRef.current=id||'';setPatientState(id||'')}
  const [encounterId,setEncounterId]=React.useState(null)
@@ -256,7 +270,7 @@ export default function App(){
      const items=links.filter(([id])=>can(role,id))
      if(!items.length)return null
      const single=items.length===1
-     const open=single||!!expanded[group]
+     const open=single||(compactNav?compactGroup===group:!!expanded[group])
      const listId='nav-'+links[0][0]
      return <div className="nav-group" key={group}>
        {single?<div className="nav-label">{group}</div>:
