@@ -13,7 +13,7 @@ import { Dashboard, PatientsPage, ProfilePage, AdmissionsPage, ExposurePage, Tre
 import { InventoryPage, InventoryReportPage, PaymentsPage, FinancePage, ReferralsPage, RefundsPage } from './screens/Operations'
 import { EmployeesPage, AttendancePage } from './screens/People'
 import { PayrollPage, PayslipsPage } from './screens/PayrollPages'
-import { ReportsPage, RegistryPage, DOHPage } from './screens/Reports'
+import { ReportsPage, RegistryPage, DOHPage, DefaultersPage } from './screens/Reports'
 import OtherTreatmentsPage from './screens/OtherTreatments'
 import { BranchesPage, UsersPage, AuditPage, SettingsPage } from './screens/Admin'
 import { MySignatureProfile } from './StaffSignatures'
@@ -26,15 +26,15 @@ const nav=[
 {group:'INVENTORY',items:[['stock','Current Stock',Package],['receiving','Stock In / Receiving',Package],['usage','Stock Out / Usage',Activity],['adjustments','Stock Adjustments',ClipboardList],['alerts','Expiring / Low Stock',Bell],['invreport','Vaccine Inventory Report',FileText]]},
 {group:'TRANSACTIONS',items:[['payments','Payments / Sales',CreditCard],['finance','Finance Tracker',PiggyBank],['referrals','Branch Referrals',GitBranch],['refunds','Refunds',WalletCards]]},
 {group:'EMPLOYEES',items:[['employees','Employee Records',Users],['attendance','Attendance',Clock3],['payroll','Payroll',WalletCards],['payslips','Payslips',FileText]]},
-{group:'REPORTS',items:[['reports','Clinic Reports',FileBarChart2],['registry','Rabies Exposure Registry',ClipboardList],['doh','Animal Bite & Rabies Report',FileBarChart2]]},
+{group:'REPORTS',items:[['reports','Clinic Reports',FileBarChart2],['registry','Rabies Exposure Registry',ClipboardList],['doh','Animal Bite & Rabies Report',FileBarChart2],['defaulters','Defaulters Report',ClipboardList]]},
 {group:'ADMINISTRATION',items:[['branches','Branches',GitBranch],['users','Users & Roles',ShieldCheck],['audit','Audit Trail',FileClock],['settings','Settings',Settings]]}
 ]
 const titles=Object.fromEntries(nav.flatMap(g=>g.items.map(([id,label])=>[id,label])))
 const clinical=['patients','admissions','exposure','treatments','other-treatments','notes','schedule']
-export const access={'Nurse':['dashboard',...clinical,'stock','receiving','usage','adjustments','alerts','invreport','payments','finance','referrals','refunds','reports','registry','doh','attendance','payslips'],'PhilHealth Officer':['dashboard',...clinical,'referrals','refunds','reports','registry','doh','attendance','payslips'],Secretary:['dashboard','patients','admissions','exposure','treatments','other-treatments','notes','schedule','payments','finance','referrals','refunds','reports','registry','doh','attendance','payslips']}
+export const access={'Nurse':['dashboard',...clinical,'stock','receiving','usage','adjustments','alerts','invreport','payments','finance','referrals','refunds','reports','registry','doh','defaulters','attendance','payslips'],'PhilHealth Officer':['dashboard',...clinical,'referrals','refunds','reports','registry','doh','defaulters','attendance','payslips'],Secretary:['dashboard','patients','admissions','exposure','treatments','other-treatments','notes','schedule','payments','finance','referrals','refunds','reports','registry','doh','defaulters','attendance','payslips']}
 export const can=(role,page)=>role==='Superadmin'||role==='Admin'||!!access[role]?.includes(page)
 const homeBranch={Admin:'Guimba',Nurse:'Guimba','PhilHealth Officer':'Guimba',Secretary:'Guimba'}
-const workspacePages=['dashboard','patients','profile','admissions','exposure','treatments','other-treatments','notes','schedule','stock','receiving','usage','adjustments','alerts','invreport','payments','finance','referrals','refunds','employees','attendance','payroll','payslips','reports','registry','doh','branches','users','audit','settings']
+const workspacePages=['dashboard','patients','profile','admissions','exposure','treatments','other-treatments','notes','schedule','stock','receiving','usage','adjustments','alerts','invreport','payments','finance','referrals','refunds','employees','attendance','payroll','payslips','reports','registry','doh','defaulters','branches','users','audit','settings']
 function parseRoute(pathname,search){
  const parts=(pathname||'/').replace(/\/+$/,'').split('/').filter(Boolean)
  const focus=search?.get('focus')||null
@@ -259,7 +259,7 @@ export default function App(){
  if(!ready||(logged&&loginTransition))return <div className="login-page"><div className="login-right"><p className="card-note">{loginTransition?'Signing in…':'Loading…'}</p></div></div>
  if(bootError&&!logged)return <div className="login-page"><div className="login-right"><div className="login-form"><h2>Unable to load workspace</h2><p role="alert" className="card-note">{bootError}</p><Button onClick={()=>{setBootError('');setReady(false);setBootAttempt(n=>n+1)}}>Try again</Button></div></div></div>
  if(!logged)return <Login onLogin={login} theme={theme} setTheme={setTheme}/>
- const pages={dashboard:Dashboard,patients:PatientsPage,profile:ProfilePage,admissions:AdmissionsPage,exposure:ExposurePage,treatments:TreatmentsPage,'other-treatments':OtherTreatmentsPage,notes:NotesPage,schedule:SchedulePage,stock:InventoryPage,receiving:InventoryPage,usage:InventoryPage,adjustments:InventoryPage,alerts:InventoryPage,invreport:InventoryReportPage,payments:PaymentsPage,finance:FinancePage,referrals:ReferralsPage,refunds:RefundsPage,employees:EmployeesPage,attendance:AttendancePage,payroll:PayrollPage,payslips:PayslipsPage,reports:ReportsPage,registry:RegistryPage,doh:DOHPage,branches:BranchesPage,users:UsersPage,audit:AuditPage,settings:SettingsPage}
+ const pages={dashboard:Dashboard,patients:PatientsPage,profile:ProfilePage,admissions:AdmissionsPage,exposure:ExposurePage,treatments:TreatmentsPage,'other-treatments':OtherTreatmentsPage,notes:NotesPage,schedule:SchedulePage,stock:InventoryPage,receiving:InventoryPage,usage:InventoryPage,adjustments:InventoryPage,alerts:InventoryPage,invreport:InventoryReportPage,payments:PaymentsPage,finance:FinancePage,referrals:ReferralsPage,refunds:RefundsPage,employees:EmployeesPage,attendance:AttendancePage,payroll:PayrollPage,payslips:PayslipsPage,reports:ReportsPage,registry:RegistryPage,doh:DOHPage,defaulters:DefaultersPage,branches:BranchesPage,users:UsersPage,audit:AuditPage,settings:SettingsPage}
  const Page=pages[page]||Dashboard
  return <div className={'app '+(!sidebar?'sidebar-collapsed':'')}>
   {mobile&&<div className="mobile-scrim" onClick={()=>setMobile(false)}/>}

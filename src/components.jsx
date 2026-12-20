@@ -20,6 +20,71 @@ export function Table({columns,rows,onRowClick,pageSize=10,empty='No records mat
 const ValidationContext=React.createContext(false)
 export function Modal({title,children,onClose,footer,width='normal'}){const [attempted,setAttempted]=React.useState(false);const modalRef=React.useRef(null);const validate=e=>{if(!e.target.closest('button.primary'))return;setAttempted(true);const first=modalRef.current?.querySelector('.modal-body [required]:not(:disabled):invalid');if(first)first.focus()};return <ValidationContext.Provider value={attempted}><div className="modal-backdrop" onMouseDown={onClose}><div ref={modalRef} className={'modal '+width} onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{title}</h2><IconButton icon={X} onClick={onClose} label="Close"/></div><div className="modal-body">{children}</div>{footer&&<div className="modal-footer" onClickCapture={validate}>{footer}</div>}</div></div></ValidationContext.Provider>}
 export function Confirm({title,children,confirm='OK',cancel='Cancel',onConfirm,onClose}){return <Modal title={title} onClose={onClose} width="compact" footer={<><Button variant="secondary" onClick={onClose}>{cancel}</Button><Button onClick={onConfirm}>{confirm}</Button></>}>{typeof children==='string'||children==null?<p className="card-note">{children}</p>:children}</Modal>}
+const searchKey = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
+
+export function SearchField({label,options,value,onChange,help}) {
+  const id = React.useId()
+  const [query,setQuery] = React.useState(null)
+  const [index,setIndex] = React.useState(0)
+  const open = query !== null
+  const missing = React.useContext(ValidationContext) && !value
+  const term = searchKey(query || '')
+  const matches = options.filter(name => searchKey(name).includes(term))
+    .sort((a,b) => searchKey(a).indexOf(term) - searchKey(b).indexOf(term))
+  const choose = name => {
+    onChange(name)
+    setQuery(null)
+  }
+  function keyDown(event) {
+    const key = event.key
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      event.preventDefault()
+      if (!open) setQuery('')
+      const next = !open ? 0 : Math.max(0,Math.min(matches.length-1,index+(key==='ArrowDown'?1:-1)))
+      setIndex(next)
+      document.getElementById(id+'-'+next)?.scrollIntoView({block:'nearest'})
+    } else if (open && key === 'Enter') {
+      event.preventDefault()
+      if (matches[index]) choose(matches[index])
+    } else if (open && key === 'Escape') {
+      event.stopPropagation()
+      event.preventDefault()
+      setQuery(null)
+    }
+  }
+  return <div className={'field'+(missing?' field-invalid':'')}>
+    <span><label htmlFor={id}>{label} <b>*</b></label></span>
+    <div className="location-picker">
+      <input id={id} role="combobox" autoComplete="off" aria-autocomplete="list" aria-expanded={open}
+        aria-controls={id+'-list'} aria-activedescendant={open && matches[index] ? id+'-'+index : undefined}
+        aria-required="true" aria-invalid={!!missing} placeholder="Search municipality or city"
+        value={query ?? value ?? ''} onFocus={e=>{e.target.select();setQuery('');setIndex(0)}}
+        onClick={()=>{if(!open){setQuery('');setIndex(0)}}}
+        onBlur={()=>setQuery(null)} onKeyDown={keyDown}
+        onChange={e=>{setQuery(e.target.value);setIndex(0)}}/>
+      {open && <div id={id+'-list'} role="listbox" aria-label={label}>
+        {matches.map((name,i)=><div key={name} id={id+'-'+i} role="option" aria-selected={index===i}
+          onMouseDown={event=>event.preventDefault()} onClick={()=>choose(name)}>{name}</div>)}
+        {!matches.length && <div role="status">No match. Search for Others.</div>}
+      </div>}
+      <Search size={16} aria-hidden="true" className="location-search-icon"/>
+      <button type="button" className="location-toggle" tabIndex={-1}
+        aria-label={open ? 'Close location list' : 'Show all locations'} aria-expanded={open}
+        onMouseDown={event=>event.preventDefault()}
+        onClick={()=>{
+          if (open) return setQuery(null)
+          document.getElementById(id)?.focus()
+          setQuery('')
+          setIndex(0)
+        }}>
+        <ChevronDown size={16} aria-hidden="true"/>
+      </button>
+    </div>
+    {missing && <small className="field-error" role="alert">This field is required.</small>}
+    <small>{help}</small>
+  </div>
+}
+
 export function Field({label,name,value,onChange,type='text',options,placeholder,required=false,rows=3,disabled=false,help,min,max}){
   const [show,setShow]=React.useState(false)
   const attempted=React.useContext(ValidationContext)

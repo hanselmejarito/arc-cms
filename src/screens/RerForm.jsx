@@ -3,7 +3,8 @@ import { clinicName } from '../clinicName'
 import { referralTreatmentEntries } from '../referralTreatment'
 import { addDays, ageFrom, branchMaster, caseInfo, recordedDoseScheduledDate } from '../data'
 import { BrandLogo } from '../components'
-import { bodySitePoint } from '../bodySite'
+import { complaintPoints } from '../bodySite'
+import { complaintRegionsOf, complaintRegionText } from '../complaintRegions'
 const bodyMap='/arc-male-body-map.jpg'
 
 const Box=({on})=><i className={'arc-box'+(on?' on':'')} aria-hidden="true">{on&&<svg viewBox="0 0 12 12" focusable="false"><path d="M2 6.2 4.7 8.8 10 3.2"/></svg>}</i>
@@ -262,7 +263,7 @@ export function RerSheet({e,p,doses}){
  const info=caseInfo(e,doses)
  const br=branchMaster.find(b=>b.name===e.branch)||branchMaster[0]
  const h=e.history||{},pr=e.progress||{},ttEntries=referralTreatmentEntries('tt',e),erigEntries=referralTreatmentEntries('erig',e)
- const st=info.status,point=bodySitePoint(e.site,e.side,e.bodyView)
+ const st=info.status,points=complaintPoints(e), regions=complaintRegionsOf(e)
  return <div className="rer-sheet arc-form">
   <header className="arc-form-head">
    <span className="arc-form-logo"><BrandLogo branch={e.branch}/></span>
@@ -300,14 +301,14 @@ export function RerSheet({e,p,doses}){
    </div>
    <div className="arc-center">
     <h3>Chief Complaints</h3>
-    <div className="arc-complaint-side"><span><Box on={e.side==='L'}/> L</span><span><Box on={e.side==='R'}/> R</span></div>
+    <div className="arc-complaint-side"><span><Box on={regions.some(site=>site.side==='L'||site.side==='Both')}/> L</span><span><Box on={regions.some(site=>site.side==='R'||site.side==='Both')}/> R</span></div>
     <div className="arc-bodies">
      <svg viewBox="0 0 460 360" aria-label="Bite site">
       <image href={bodyMap} x="0" y="0" width="460" height="345" preserveAspectRatio="xMidYMid meet"/>
-      {point&&<g className="body-marker"><circle cx={point[0]} cy={point[1]} r="16"/><circle cx={point[0]} cy={point[1]} r="6"/></g>}
+      {points.map(([x,y], i)=><g className="body-marker" key={i}><circle cx={x} cy={y} r="16"/><circle cx={x} cy={y} r="6"/></g>)}
      </svg>
     </div>
-    {(e.chief||e.site)&&<p className="arc-chief">{[e.chief,[e.side,e.site,e.bodyView].filter(Boolean).join(' ')].filter(Boolean).join(' · ')}</p>}
+    {(e.chief||regions.length>0)&&<p className="arc-chief">{[e.chief,complaintRegionText(e)].filter(Boolean).join(' · ')}</p>}
    </div>
    <div className="arc-right">
     <div className="arc-row"><b>Bitting Animal:</b> <Box on={e.animal==='Dog'}/> Dog <Box on={e.animal==='Cat'}/> Cat <Box on={e.animal==='Others'}/> Oth: <u className="arc-animal-other">{e.animal==='Others'?e.animalOther:''}</u></div>
@@ -315,7 +316,7 @@ export function RerSheet({e,p,doses}){
     <div className="arc-row arc-indent">Pet: <YN v={e.pet}/> Vaccinated: <YN v={e.vaccinated}/> Stray: <YN v={e.stray}/></div>
     <div className="arc-row arc-indent">Owned: <YN v={e.owned}/> If not, whom: <u className="arc-owner-line">{e.owned?'':(e.owner||'')}</u></div>
     <div className="arc-row arc-indent"><span className="arc-gold-label">Date of bite:</span> <u>{slash(e.biteDate)}</u> Time: <u>{e.biteTime||''}</u></div>
-    <div className="arc-row arc-indent"><span className="arc-gold-label">SOB:</span> <Box on={e.side==='L'}/> L <Box on={e.side==='R'}/> R &nbsp; POB: <u>{e.place||''}</u></div>
+    <div className="arc-row arc-indent"><span className="arc-gold-label">SOB:</span> <Box on={regions.some(site=>site.side==='L'||site.side==='Both')}/> L <Box on={regions.some(site=>site.side==='R'||site.side==='Both')}/> R &nbsp; POB: <u>{e.place||''}</u></div>
     <div className="arc-row"><b>Washing of Wound:</b> <YN v={e.washed}/> Tandok: <YN v={e.tandok}/></div>
     <div className="arc-row"><b>TYPE OF WOUND:</b></div>
     <div className="arc-row wrap">{['Abrasion','Lacerated','Bruised','Healed'].map(w=><label key={w}><Box on={(e.wound||[]).includes(w)}/> {w}</label>)}</div>

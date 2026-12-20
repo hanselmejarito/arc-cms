@@ -124,6 +124,8 @@ model Encounter {
   biteTime                   String          @default("")
   side                       String          @default("")
   site                       String          @default("")
+  complaintRegions           Json            @default("[]")
+  defaulterFollowup          Json            @default("{}")
   bodyView                   String          @default("")
   place                      String          @default("")
   washed                     Boolean?

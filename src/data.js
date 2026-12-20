@@ -1,3 +1,4 @@
+import { complaintRegionText } from './complaintRegions.js'
 import { formatTime12 } from './timeFormat'
 import { previewShift, previewNightPay } from '../lib/shiftPreview'
 export const clinicDate=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'})
@@ -47,7 +48,42 @@ export const noClockRoles=['Superadmin']
 export const staffRoles=['Admin','Nurse','PhilHealth Officer','Secretary']
 
 // DOH Animal Bite and Rabies Report: patient residence locations and population reference
-export const municipalities=[['Guimba',128676],['Cuyapo',68108],['Talugtug',25249],['Licab',29678],['Quezon',42841],['Nampicuan',14471],['Cabanatuan',339598],['Muñoz',84714],['Tarlac',null],['Sto. Domingo',61918],['Talavera',136125],['Aliaga',72202],['Rizal',70305],['Zaragoza',null],['Bongabon',null]]
+// PSA 2024 POPCEN, PSGC 0304900000 (Nueva Ecija) and 0306900000 (Tarlac province).
+export const municipalities = [
+  ['Aliaga',72134], ['Bongabon',69376], ['Cabanatuan',343672], ['Cabiao',89497],
+  ['Carranglan',43694], ['Cuyapo',70919], ['Gabaldon',40223], ['Gapan',129610],
+  ['General Mamerto Natividad',43779], ['General Tinio',58093], ['Guimba',131468],
+  ['Jaen',83895], ['Laur',40185], ['Licab',29590], ['Llanera',44620], ['Lupao',47175],
+  ['Muñoz',85061], ['Nampicuan',15297], ['Palayan',47883], ['Pantabangan',32694],
+  ['Peñaranda',33043], ['Quezon',42621], ['Rizal',71749], ['San Antonio',84958],
+  ['San Isidro',55108], ['San Jose',156714], ['San Leonardo',69180], ['Santa Rosa',80258],
+  ['Sto. Domingo',63750], ['Talavera',137444], ['Talugtug',26469], ['Zaragoza',55657],
+  ['Tarlac',1568162]
+]
+
+const locationKey = name => (name || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ')
+const reportLocations = new Map(municipalities.map(([name]) => [locationKey(name),name]))
+for (const city of ['Cabanatuan','Gapan','Muñoz','Palayan','San Jose']) {
+  reportLocations.set(locationKey(city + ' City'), city)
+  reportLocations.set(locationKey('City of ' + city), city)
+}
+reportLocations.set('science city of munoz','Muñoz')
+reportLocations.set('santo domingo','Sto. Domingo')
+reportLocations.set('tarlac city','Tarlac')
+
+export function abrrGroups(cases, patientOf) {
+  const groups = new Map()
+  for (const encounter of cases) {
+    const patient = patientOf(encounter)
+    const location = locationKey(patient.municipality) === 'others' ? patient.municipalityOther : patient.municipality
+    const name = reportLocations.get(locationKey(location)) || 'Others'
+    if (!groups.has(name)) groups.set(name, [])
+    groups.get(name).push(encounter)
+  }
+  return [...municipalities, ['Others',null]]
+    .filter(([name]) => groups.has(name))
+    .map(([name,pop]) => ({name,pop,entries:groups.get(name)}))
+}
 
 export const protocols={ID:{label:'Intradermal (ID)',route:'ID',days:[['D0',0],['D3',3],['D7',7],['D28',28]]},IM:{label:'Intramuscular (IM)',route:'IM',days:[['D0',0],['D3',3],['D7',7],['D14',14],['D28',28]]},BOOSTER:{label:'Booster',route:'ID',days:[['D0',0],['D3',3]]},PREEXP:{label:'Pre-exposure (PrEP)',route:'ID',days:[['D0',0],['D7',7],['D21',28]]}}
 export const vaccineBrands={PCEC:['ChiroRab','VaxiRab N'],PVRV:['Bioshoot','Speeda','Abhayrab']}
@@ -99,7 +135,11 @@ export const graceDays=7
 export const seriesStart=e=>e.seriesStartDate||e.date
 export function linkedDoses(e,allDoses){const linkedIds=new Set([e.id,e.continuedFromEncounterId,e.receivingEncounterId].filter(Boolean));return allDoses.filter(d=>linkedIds.has(d.encounterId))}
 export function scheduleDates(e,allDoses){const given=linkedDoses(e,allDoses),anchor=given.find(d=>d.day==='D0')?.date||seriesStart(e),dates={};protocolOf(e,allDoses).days.forEach(([day,off])=>{dates[day]={due:addDays(anchor,off),given:given.find(x=>x.day===day)||null}});return dates}
-export function caseInfo(e,allDoses,asOf=today){const given=linkedDoses(e,allDoses);if(e.rer===false)return {given,next:null,status:'For RER',outcome:''};if(e.died)return {given,next:null,status:'Died',outcome:'D'};if(!e.preExp&&!e.booster&&(e.category==='I'||!e.pepEligible))return {given,next:null,status:'No PEP',outcome:'N'};const idPep=!e.preExp&&!e.booster&&(e.regimen||'ID')==='ID',pending=protocolOf(e,allDoses).days.filter(([d])=>!(idPep&&d==='D28')&&!given.some(g=>g.day===d));if(!pending.length)return {given,next:null,status:'Complete',outcome:'C'};const [day]=pending[0],due=scheduleDates(e,allDoses)[day].due,day0=given.find(g=>g.day==='D0')?.date,lapsed=idPep?!!day0&&asOf>addDays(day0,28):due<addDays(asOf,-graceDays);return {given,next:{day,due},status:lapsed?'Incomplete':'Ongoing',outcome:lapsed?'Inc':''}}
+export function requiredDoseDays(e, allDoses) {
+  const idPep = !e.preExp && !e.booster && (e.regimen || 'ID') === 'ID'
+  return protocolOf(e, allDoses).days.filter(([day]) => !(idPep && day === 'D28'))
+}
+export function caseInfo(e,allDoses,asOf=today){const given=linkedDoses(e,allDoses);if(e.rer===false)return {given,next:null,status:'For RER',outcome:''};if(e.died)return {given,next:null,status:'Died',outcome:'D'};if(!e.preExp&&!e.booster&&(e.category==='I'||!e.pepEligible))return {given,next:null,status:'No PEP',outcome:'N'};const pending=requiredDoseDays(e,allDoses).filter(([d])=>!given.some(g=>g.day===d));if(!pending.length)return {given,next:null,status:'Complete',outcome:'C'};const [day]=pending[0],due=scheduleDates(e,allDoses)[day].due,day0=given.find(g=>g.day==='D0')?.date,lapsed=!e.preExp&&!e.booster?!!day0&&asOf>addDays(day0,28):due<addDays(asOf,-graceDays);return {given,next:{day,due},status:lapsed?'Incomplete':'Ongoing',outcome:lapsed?'Inc':''}}
 export function refundCutoff(e,allDoses){const dates=scheduleDates(e,allDoses);return dates.D7?dates.D7.due:addDays(seriesStart(e),7)}
 export function refundEligible(e,allDoses,asOf=today){return asOf<=refundCutoff(e,allDoses)}
 export function buildSchedule(encs,allDoses,pts){return encs.filter(e=>!e.past&&e.remark!=='Transferred').map(e=>{const info=caseInfo(e,allDoses);if(!info.next)return null;const p=pts.find(x=>x.id===e.patientId)||{};return {id:e.id,encounterId:e.id,registry:e.registry,patient:calledName(p),patientId:p.id,contact:p.contact,branch:e.transferredTo||e.branch,vaccine:'Anti-rabies ('+e.brand+')',day:info.next.day,date:info.next.due,time:e.time,status:info.status==='Incomplete'?'Missed':info.next.due===today?'Due today':info.next.due<today?'Missed':'Upcoming'}}).filter(Boolean).sort((a,b)=>a.date.localeCompare(b.date))}
@@ -372,4 +412,4 @@ export function recordedDoseScheduledDate(day, given, addDays) {
  return offset===undefined?'':addDays(anchor,offset)
 }
 
-export function registryRows(encs,allDoses,pts){return encs.filter(e=>!e.past&&e.rer!==false).map(e=>{const p=pts.find(x=>x.id===e.patientId)||{},info=caseInfo(e,allDoses),dose=day=>info.given.find(g=>g.day===day),d=day=>recordedDoseScheduledDate(day,info.given,addDays),days14=addDays(e.biteDate||e.date,14)<=today;return {id:e.id,e,p,no:e.registry,date:e.date,name:p.name,birthday:p.birthday,address:p.address,age:ageFrom(p.birthday)||p.age,sex:p.sex==='Male'?'M':'F',expDate:e.preExp?'':e.biteDate,place:e.preExp?'':e.place,animalCode:e.preExp?'':e.animal==='Dog'?(e.stray?'SD':e.pet?'PD':''):e.animal==='Cat'?'C':e.animal==='Others'?'O':'',type:e.preExp?'':e.biteType==='Bite'?'B':e.biteType==='Non-Bite'?'NB':'',site:e.preExp?'':(e.side?e.side+' ':'')+(e.site||'')+(e.bodyView?' ('+e.bodyView+')':''),category:e.preExp?'':{I:'1',II:'2',III:'3'}[e.category],washed:e.preExp||e.washed==null?'':yn(e.washed),rigDate:e.rig&&!e.erig.refused?e.erig.date:'',route:info.given.some(g=>!g.externalFacility)?protocolOf(e).route:'',d0:d('D0'),d3:d('D3'),d7:d('D7'),d14:d('D14'),d28:d('D28')||d('D21'),doseBranches:{d0:(dose('D0')?.externalFacility ? dose('D0').externalFacility : dose('D0')?.branch)||'',d3:(dose('D3')?.externalFacility ? dose('D3').externalFacility : dose('D3')?.branch)||'',d7:(dose('D7')?.externalFacility ? dose('D7').externalFacility : dose('D7')?.branch)||'',d14:(dose('D14')?.externalFacility ? dose('D14').externalFacility : dose('D14')?.branch)||'',d28:((dose('D28')||dose('D21'))?.externalFacility ? (dose('D28')||dose('D21')).externalFacility : (dose('D28')||dose('D21'))?.branch)||''},doseExternal:{d0:!!dose('D0')?.externalFacility,d3:!!dose('D3')?.externalFacility,d7:!!dose('D7')?.externalFacility,d14:!!dose('D14')?.externalFacility,d28:!!(dose('D28')||dose('D21'))?.externalFacility},brand:info.given.some(g=>!g.externalFacility)?e.brand:'',outcome:info.outcome,prep:e.booster?'Booster':e.preExp?'PrEP':'',animal14:!e.preExp&&days14?{'Lost/Stray':'Lost'}[e.animalStatus]||e.animalStatus:'',remarks:registryRemarks(e,info)}}).sort((a,b)=>a.no.localeCompare(b.no))}
+export function registryRows(encs,allDoses,pts){return encs.filter(e=>!e.past&&e.rer!==false).map(e=>{const p=pts.find(x=>x.id===e.patientId)||{},info=caseInfo(e,allDoses),dose=day=>info.given.find(g=>g.day===day),d=day=>recordedDoseScheduledDate(day,info.given,addDays),days14=addDays(e.biteDate||e.date,14)<=today;return {id:e.id,e,p,no:e.registry,date:e.date,name:p.name,birthday:p.birthday,address:p.address,age:ageFrom(p.birthday)||p.age,sex:p.sex==='Male'?'M':'F',expDate:e.preExp?'':e.biteDate,place:e.preExp?'':e.place,animalCode:e.preExp?'':e.animal==='Dog'?(e.stray?'SD':e.pet?'PD':''):e.animal==='Cat'?'C':e.animal==='Others'?'O':'',type:e.preExp?'':e.biteType==='Bite'?'B':e.biteType==='Non-Bite'?'NB':'',site:e.preExp?'':complaintRegionText(e),category:e.preExp?'':{I:'1',II:'2',III:'3'}[e.category],washed:e.preExp||e.washed==null?'':yn(e.washed),rigDate:e.rig&&!e.erig.refused?e.erig.date:'',route:info.given.some(g=>!g.externalFacility)?protocolOf(e).route:'',d0:d('D0'),d3:d('D3'),d7:d('D7'),d14:d('D14'),d28:d('D28')||d('D21'),doseBranches:{d0:(dose('D0')?.externalFacility ? dose('D0').externalFacility : dose('D0')?.branch)||'',d3:(dose('D3')?.externalFacility ? dose('D3').externalFacility : dose('D3')?.branch)||'',d7:(dose('D7')?.externalFacility ? dose('D7').externalFacility : dose('D7')?.branch)||'',d14:(dose('D14')?.externalFacility ? dose('D14').externalFacility : dose('D14')?.branch)||'',d28:((dose('D28')||dose('D21'))?.externalFacility ? (dose('D28')||dose('D21')).externalFacility : (dose('D28')||dose('D21'))?.branch)||''},doseExternal:{d0:!!dose('D0')?.externalFacility,d3:!!dose('D3')?.externalFacility,d7:!!dose('D7')?.externalFacility,d14:!!dose('D14')?.externalFacility,d28:!!(dose('D28')||dose('D21'))?.externalFacility},brand:info.given.some(g=>!g.externalFacility)?e.brand:'',outcome:info.outcome,prep:e.booster?'Booster':e.preExp?'PrEP':'',animal14:!e.preExp&&days14?{'Lost/Stray':'Lost'}[e.animalStatus]||e.animalStatus:'',remarks:registryRemarks(e,info)}}).sort((a,b)=>a.no.localeCompare(b.no))}

@@ -68,6 +68,8 @@ export function encounterClient(e: Encounter) {
     side: e.side,
     site: e.site,
     bodyView: e.bodyView,
+    complaintRegions: e.complaintRegions,
+    defaulterFollowup: e.defaulterFollowup,
     place: e.place,
     washed: e.washed,
     tandok: e.tandok,

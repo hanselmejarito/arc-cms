@@ -1,3 +1,4 @@
+import { complaintRegionNames, validSite } from '../../src/complaintRegions'
 import { missingRequiredConsent } from '../consentPolicy.js'
 import { admissionKindsForReport } from '../admissionReport.js'
 import { receivingBilling, PHILHEALTH_VERIFICATION_PENDING } from '../referralBilling.js'
@@ -9,7 +10,7 @@ import { prisma } from '../prisma.js'
 import { audit, publicAudit } from '../audit.js'
 import { canAccessBranch, requireAuth, requireAny, requirePage, servicingBranch, type AuthedUser } from '../auth.js'
 import {
-  ALL_BRANCH_ROLES, HIGH_RISK_SITES, NURSE_ROLE, addDays, ageFrom, blankErig, blankHistory, clinicDate, clinicTime,
+  ALL_BRANCH_ROLES, NURSE_ROLE, addDays, ageFrom, blankErig, blankHistory, clinicDate, clinicTime,
   blankProgress, blankTt, canPage, caseInfo, fullName, protocolOf, refundEligible, samePerson, statusOf,
   visitNeedsPay, visitPaid
 } from '../clinical.js'
@@ -84,13 +85,15 @@ clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
   const admissionKinds = admissionKindsForReport(encounters, reportGroups)
   const accessibleDoseIds = new Set(scopedEnc.flatMap(e => reportGroups.get(e.id) || [e.id]))
   const encountersById = new Map(encounters.map(e => [e.id, e]))
-  const reportSummaries = new Map<string, { ids: string[]; rig: string; died: boolean }>()
+  const reportSummaries = new Map<string, { origin?: { id: string; branch: string; date: string }; ids: string[]; rig: string; died: boolean }>()
   for (const e of scopedEnc) {
     if (reportSummaries.has(e.id)) continue
     const ids = reportGroups.get(e.id) || [e.id]
     const related = ids.map(id => encountersById.get(id)).filter((item): item is Encounter => !!item)
     const recordedRigs = related.map(item => item.erig as { brand?: string; date?: string; refused?: boolean } | null).filter(item => item?.date && item.brand && !item.refused)
-    const summary = { ids, rig: recordedRigs.some(item => item!.brand!.toUpperCase() === 'HRIG') ? 'HRIG' : recordedRigs.length ? 'ERIG' : '', died: related.some(item => item.died) }
+    const first = related.find(item => !item.continuedFromEncounterId || !ids.includes(item.continuedFromEncounterId))
+    const origin = first && ids.length > 1 ? { id: first.id, branch: first.branch, date: first.date } : undefined
+    const summary = { ids, origin, rig: recordedRigs.some(item => item!.brand!.toUpperCase() === 'HRIG') ? 'HRIG' : recordedRigs.length ? 'ERIG' : '', died: related.some(item => item.died) }
     for (const id of ids) reportSummaries.set(id, summary)
   }
   const lastByPatient = new Map<string, string>()
@@ -126,7 +129,7 @@ clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
       const receiving = link && encounters.find(other => other.id === link.receivingEncounterId && other.patientId === e.patientId && other.continuedFromEncounterId === e.id)
       const tt = receiving?.tt as {given?:boolean;date?:string} | undefined
       const erig = receiving?.erig as {brand?:string;date?:string} | undefined
-      return { ...encounterClient(e), referredConsent, reportAdmissionKind: admissionKinds.get(e.id), reportDoseEncounterIds: summary.ids, reportRig: summary.rig, reportDied: summary.died, ...(receiving ? { referralProgress: { branch:receiving.branch, registry:receiving.registry, animalStatus:receiving.animalStatus, tt:receiving.tt, erig:receiving.erig, ttGiven:!!tt?.given, ttDate:tt?.date||'', erigBrand:erig?.brand||'', erigDate:erig?.date||'' } } : {}) }
+      return { ...encounterClient(e), referredConsent, reportAdmissionKind: admissionKinds.get(e.id), reportDoseEncounterIds: summary.ids, reportOrigin: summary.origin, reportRig: summary.rig, reportDied: summary.died, ...(receiving ? { referralProgress: { branch:receiving.branch, registry:receiving.registry, animalStatus:receiving.animalStatus, tt:receiving.tt, erig:receiving.erig, ttGiven:!!tt?.given, ttDate:tt?.date||'', erigBrand:erig?.brand||'', erigDate:erig?.date||'' } } : {}) }
     }),
     doses: doses.filter(d => accessibleDoseIds.has(d.encounterId) || d.branch === user.branchName || user.allBranches).map(doseClient),
     notes: notes.filter(n => scopedIds.has(n.encounterId) || user.allBranches).map(noteClient),
@@ -679,11 +682,35 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   }
   if (day0Input?.savedSignatureId && (typeof day0Input.savedSignatureId !== 'string' || typeof day0Input.savedSignatureVersion !== 'string' || !day0Input.given || day0Input.signature)) return res.status(400).json({ error: 'Select a valid Day 0 saved signature.' })
   if (body.rer === true && (body.booster === true || (body.booster !== false && existing.booster)) && !boosterServiceForBrand(typeof body.brand === 'string' ? body.brand : existing.brand)) return res.status(400).json({ error: 'Select the ARV brand before saving a booster RER.' })
+  if (!('complaintRegions' in body) && (body.site || body.side || body.bodyView)) {
+    const legacy = { region: body.site ?? existing.site, side: body.side ?? existing.side, view: body.bodyView ?? existing.bodyView }
+    if (legacy.region !== existing.site || legacy.side !== existing.side || legacy.view !== existing.bodyView) {
+      if (Array.isArray(existing.complaintRegions) && existing.complaintRegions.length) {
+        return res.status(409).json({ error: 'Reload the record before editing bite sites.' })
+      }
+      if (legacy.region) body.complaintRegions = [legacy]
+    }
+  }
+  const regions = body.complaintRegions
+  if ('complaintRegions' in body) {
+    const allowedNames = new Set([...complaintRegionNames, existing.site])
+    if (!Array.isArray(regions) || regions.length > 100 || regions.some(entry =>
+      !validSite(entry) || !allowedNames.has(entry.region)
+    )) return res.status(400).json({ error: 'Select a valid body region, side and location for each site.' })
+    body.complaintRegions = regions.map(({ region, side, view }) => ({ region, side, view }))
+    if (body.rer === true && !(body.preExp ?? existing.preExp) && !regions.length) return res.status(400).json({ error: 'Add at least one body region.' })
+    const first = regions[0]
+    body.site = first?.region || ''
+    body.side = first?.side === 'Both' ? '' : first?.side || ''
+    body.bodyView = first?.view === 'Both' ? '' : first?.view || ''
+  }
   if ('bodyView' in body && !['', 'Front', 'Back'].includes(String(body.bodyView))) return res.status(400).json({ error: 'Select a valid front or back location.' })
-  if (body.site && HIGH_RISK_SITES.has(String(body.site))) body.category = 'III'
   const nextCategory = typeof body.category === 'string' ? body.category : existing.category
   const nextBooster = typeof body.booster === 'boolean' ? body.booster : existing.booster
   const nextPreExp = typeof body.preExp === 'boolean' ? body.preExp : existing.preExp
+  if (!nextPreExp && (body.rer === true || 'category' in body) && !['I', 'II', 'III'].includes(nextCategory)) {
+    return res.status(400).json({ error: 'Select the exposure category assessed by clinic personnel.' })
+  }
   if (day0Input?.given && day0Input.dose === FOUR_SITE_ID && (!nextBooster || nextPreExp || (body.regimen || existing.regimen) !== 'ID')) return res.status(400).json({ error: 'The 4-site ID dose is available only for booster Day 0.' })
   if (day0Input?.given && !nextPreExp && !['Alive', 'Lost/Stray', 'Dead'].includes(String(day0Input.animalStatus || ''))) return res.status(400).json({ error: 'Select the status of the biting animal for Day 0.' })
   const classificationChanged = !!existing.rer && (nextPreExp !== existing.preExp || nextBooster !== existing.booster || (!nextPreExp && nextCategory !== existing.category))
@@ -727,6 +754,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     body.side = ''
     body.site = ''
     body.bodyView = ''
+    body.complaintRegions = []
     body.place = ''
     body.washed = null
     body.tandok = null
@@ -744,7 +772,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   // Preserve previously recorded exposure and treatment details when correcting
   // the treatment type; they are hidden in the PrEP form, not erased.
   if (nextPreExp && existing.rer) {
-    for (const key of ['animal','animalOther','biteType','pet','vaccinated','stray','owned','owner','biteDate','biteTime','side','site','bodyView','place','washed','tandok','wound','rig','tt','erig']) delete body[key]
+    for (const key of ['animal','animalOther','biteType','pet','vaccinated','stray','owned','owner','biteDate','biteTime','side','site','bodyView','complaintRegions','place','washed','tandok','wound','rig','tt','erig']) delete body[key]
   }
   if (nextBooster && existing.rer) {
     delete body.rig
@@ -815,7 +843,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     return res.status(409).json({ error: 'The doctor name cannot be changed after a signature is saved.' })
   const allowed = [
     'chief' , 'animal', 'animalOther', 'biteType', 'pet', 'vaccinated', 'stray', 'owned', 'owner',
-    'biteDate', 'biteTime', 'side', 'site', 'bodyView', 'place', 'washed', 'tandok', 'wound', 'category',
+    'biteDate', 'biteTime', 'side', 'site', 'bodyView', 'complaintRegions', 'place', 'washed', 'tandok', 'wound', 'category',
     'booster', 'preExp', 'vaccine', 'brand', 'regimen', 'history', 'bp', 'weight', 'temp',
     'consent', 'consentBy', 'tt', 'rig', 'erig', 'pepEligible', 'animalStatus', 'progress',
     'doctor', 'rer', 'billing'
@@ -1671,6 +1699,33 @@ async function autoDay0Extras(
   }
 }
 
+const followupSchema = z.object({
+  id: z.string().min(1), version: z.number().int().nonnegative(),
+  sms: z.boolean(), calls: z.boolean(), messenger: z.boolean(), remarks: z.string().trim().max(500)
+})
+
+clinicalRouter.post('/defaulters', requirePage('defaulters'), async (req, res) => {
+  const input = followupSchema.safeParse(req.body)
+  if (!input.success) return res.status(400).json({ error: 'Check the follow-up details.' })
+  const { id, version, ...details } = input.data
+  const enc = await prisma.encounter.findUnique({ where: { id } })
+  if (!enc || !canAccessBranch(req.user!, servicingBranch(enc))) return res.status(403).json({ error: 'Outside your branch.' })
+  const ids = [id, enc.continuedFromEncounterId || ''].filter(Boolean)
+  const doses = await prisma.dose.findMany({ where: { encounterId: { in: ids } } })
+  const previous = enc.defaulterFollowup as Prisma.JsonObject
+  if (enc.past || enc.receivingEncounterId || enc.remark === 'Transferred' || caseInfo(enc, doses).status !== 'Incomplete' || (previous.version ?? 0) !== version)
+    return res.status(409).json({ error: 'Case or follow-up changed. Refresh the report.' })
+  const followup = { ...details, version: version + 1 }
+  const saved = await prisma.encounter.updateMany({
+    where: { id, defaulterFollowup: { equals: previous }, transferredTo: enc.transferredTo, receivingEncounterId: enc.receivingEncounterId },
+    data: { defaulterFollowup: followup }
+  })
+  if (!saved.count) return res.status(409).json({ error: 'Record changed. Refresh the report.' })
+  await audit(req, { module: 'Defaulters', action: 'Updated follow-up', branch: servicingBranch(enc), record: enc.registry,
+    oldValue: JSON.stringify(previous), newValue: JSON.stringify(followup) })
+  res.json(followup)
+})
+
 clinicalRouter.post('/notes', requirePage('notes'), async (req, res) => {
   const patientId = String(req.body.patientId || '')
   const encounterId = String(req.body.encounterId || '')
@@ -2225,6 +2280,7 @@ function receivingFrom(source: Encounter, patch: {
     side: source.side,
     site: source.site,
     bodyView: source.bodyView,
+    complaintRegions: (source.complaintRegions ?? []) as Prisma.InputJsonValue,
     place: source.place,
     washed: source.washed,
     tandok: source.tandok,

@@ -30,7 +30,7 @@ export default function DohPrintParts({ rows, totals, region, period, branch, va
   const parts = Array.from({ length: 2 }, (_, part) => ({ start: part * 20, columns: dohPrintColumns.slice(part * 20, part * 20 + 20) }))
   return <div className="doh-print-parts" aria-hidden="true">{parts.map((part, index) => <section className="doh-print-part" key={part.start}>
     <header className="doh-print-head"><img className="report-print-logo" src="/bagong-pilipinas.png" alt="Bagong Pilipinas"/><div><div>REPUBLIC OF THE PHILIPPINES</div><strong>DEPARTMENT OF HEALTH</strong><div>National Rabies Prevention and Control Program</div><h3>Animal Bite and Rabies Report · Part {index + 1} of {parts.length}</h3><div>Region: {region} · Period: {period} · Branch: {branch}</div></div><img className="report-print-logo" src="/doh-seal.png" alt="Department of Health"/></header>
-    <p className="doh-print-note">Match the municipality rows by their order and period across both parts. Green cells on screen are computed; verify totals against the approved report.</p>
+    <p className="doh-print-note">Population: PSA 2024 POPCEN. Match the municipality rows by their order and period across both parts. Green cells on screen are computed; verify totals against the approved report.</p>
     <table className={'doh-part-table doh-part-table-'+index}><PrintHeader part={index}/>
       <tbody>{rows.map(row => { const values = valuesFor(row); return <tr key={row.name}>{index===0&&<th scope="row">{row.name.toUpperCase()}</th>}{part.columns.map((_, i) => <td key={part.start+i}>{values[part.start+i] ?? ''}</td>)}</tr> })}</tbody>
       <tfoot><tr>{index===0&&<th scope="row">TOTAL</th>}{part.columns.map((_, i) => <td key={part.start+i}>{totals[part.start+i] ?? ''}</td>)}</tr></tfoot>

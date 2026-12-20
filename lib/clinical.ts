@@ -6,16 +6,15 @@ export const ADMIN_ROLE = 'Admin'
 export const FULL_ACCESS_ROLES = [SUPERADMIN_ROLE, ADMIN_ROLE]
 export const ALL_BRANCH_ROLES = [SUPERADMIN_ROLE, ADMIN_ROLE]
 export const NURSE_ROLE = 'Nurse'
-export const HIGH_RISK_SITES = new Set(['Head', 'Hand', 'Foot'])
 export const BRANCH_CODES: Record<string, string> = {
   Guimba: 'GUI', Baloc: 'BAL', Talavera: 'TAV', Cabanatuan: 'CAB', Palayan: 'PAL',
   Laur: 'LAU', Paniqui: 'PAN', Rizal: 'RIZ', Talugtug: 'TLG', Gapan: 'GAP', Muñoz: 'MUN', Cuyapo: 'CUY', Bongabon: 'BON'
 }
 
 export const PAGE_ACCESS: Record<string, string[]> = {
-  'Nurse': ['dashboard', 'patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule', 'stock', 'receiving', 'usage', 'adjustments', 'alerts', 'invreport', 'payments', 'finance', 'referrals', 'refunds', 'reports', 'registry', 'doh', 'attendance', 'payslips'],
-  'PhilHealth Officer': ['dashboard', 'patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule', 'referrals', 'refunds', 'reports', 'registry', 'doh', 'attendance', 'payslips'],
-  Secretary: ['dashboard', 'patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule', 'payments', 'finance', 'referrals', 'refunds', 'reports', 'registry', 'doh', 'attendance', 'payslips']
+  'Nurse': ['dashboard', 'patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule', 'stock', 'receiving', 'usage', 'adjustments', 'alerts', 'invreport', 'payments', 'finance', 'referrals', 'refunds', 'reports', 'registry', 'doh', 'defaulters', 'attendance', 'payslips'],
+  'PhilHealth Officer': ['dashboard', 'patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule', 'referrals', 'refunds', 'reports', 'registry', 'doh', 'defaulters', 'attendance', 'payslips'],
+  Secretary: ['dashboard', 'patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule', 'payments', 'finance', 'referrals', 'refunds', 'reports', 'registry', 'doh', 'defaulters', 'attendance', 'payslips']
 }
 
 export const canPage = (role: string, page: string) => FULL_ACCESS_ROLES.includes(role) || (PAGE_ACCESS[role]?.includes(page) ?? false)
@@ -113,7 +112,9 @@ export function caseInfo(e: EncounterLike, allDoses: DoseLike[], asOf = clinicDa
   const [day] = pending[0]
   const due = scheduleDates(e, allDoses)[day].due
   const day0 = given.find(g => g.day === 'D0')?.date
-  const lapsed = idPep ? !!day0 && asOf > addDays(day0, 28) : due < addDays(asOf, -GRACE_DAYS)
+  const lapsed = !e.preExp && !e.booster
+    ? !!day0 && asOf > addDays(day0, 28)
+    : due < addDays(asOf, -GRACE_DAYS)
   return { given, next: { day, due }, status: lapsed ? 'Incomplete' : 'Ongoing', outcome: lapsed ? 'Inc' : '' }
 }
 
