@@ -2,7 +2,7 @@ import StockBatchField from '../StockBatchField'
 import { useLocalDraft, DraftNotice } from '../localDraft'
 import React from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, Syringe, CreditCard, X, ChevronDown } from 'lucide-react'
+import { Plus, Syringe, CreditCard, X, Search, ChevronDown } from 'lucide-react'
 import { api } from '../api'
 import { branches, fmt, money, servicePrice } from '../data'
 import { Badge, Button, Card, Field, Modal, SectionTitle, Table } from '../components'
@@ -22,7 +22,7 @@ export function filterTreatmentPatients(patients, query) {
   })
 }
 
-export function PatientSearch({ patients, value, onChange, attempted, label = 'Patient', required = true, disabled = false, help = '', placeholder = 'Search name, birthday, contact or branch', emptyMessage = 'No patient found. Check the spelling or register the patient first.', compact = false, showContact = true }) {
+export function PatientSearch({ searchable = false, patients, value, onChange, attempted, label = 'Patient', required = true, disabled = false, help = '', placeholder = 'Search name, birthday, contact or branch', emptyMessage = 'No patient found. Check the spelling or register the patient first.', compact = false, showContact = true }) {
   const selected = patients.find(p => p.id === value)
   const [query, setQuery] = React.useState('')
   const [open, setOpen] = React.useState(false)
@@ -32,7 +32,23 @@ export function PatientSearch({ patients, value, onChange, attempted, label = 'P
   const [placement, setPlacement] = React.useState(null)
   const listId = React.useId()
   const results = filterTreatmentPatients(showContact ? patients : patients.map(p => ({...p, contact: ''})), query)
-  const matches = results.slice(0, 5)
+  const matches = searchable ? results : results.slice(0, 5)
+  React.useLayoutEffect(() => {
+    if (!searchable || !open) return
+    const item = document.getElementById(listId+'-'+active)
+    if (item) item.scrollIntoView({block:'nearest'})
+  }, [active, query, open, searchable, listId])
+  const closeList = () => {
+    setOpen(false)
+    setEditing(false)
+    setActive(0)
+    setQuery('')
+  }
+  const openList = () => {
+    setOpen(true)
+    setEditing(true)
+    setActive(0)
+  }
   const missing = attempted && !value
   React.useEffect(() => { if (missing) inputRef.current?.focus() }, [attempted])
   React.useLayoutEffect(() => { if (!open || !inputRef.current) return; const update = () => { const rect = inputRef.current?.getBoundingClientRect(); if (!rect) return; const below = window.innerHeight - rect.bottom - 8, above = rect.top - 8, upward = below < 180 && above > below; setPlacement({ position:'fixed', left:rect.left, width:rect.width, ...(upward ? {bottom:window.innerHeight-rect.top} : {top:rect.bottom}), maxHeight:Math.max(50,Math.min(200,upward ? above : below)), zIndex:150 }) }; update(); window.addEventListener('resize',update); window.addEventListener('scroll',update,true); return () => { window.removeEventListener('resize',update); window.removeEventListener('scroll',update,true) } }, [open])
@@ -41,9 +57,45 @@ export function PatientSearch({ patients, value, onChange, attempted, label = 'P
   const display = p => compact ? p.name : [p.name, detail(p)].filter(Boolean).join(' · ')
   return <div className={'field patient-search-field' + (missing ? ' field-invalid' : '')}>
     <label htmlFor={listId+'-input'}>{label} {required&&<span>*</span>}</label>
-    {selected && !editing ? <div className="patient-search-selected"><span title={display(selected)}>{display(selected)}</span><button type="button" disabled={disabled} onClick={() => { setEditing(true); setQuery(''); setOpen(true); setActive(0); setTimeout(() => inputRef.current?.focus(), 0) }} aria-label={'Change '+label.toLowerCase()}><ChevronDown size={16}/></button></div> : <>
-      <div className="patient-search-control"><input ref={inputRef} id={listId+'-input'} role="combobox" aria-label={label} aria-required={required} aria-invalid={missing} aria-describedby={missing ? listId+'-error' : undefined} aria-autocomplete="list" aria-expanded={open} aria-controls={listId} aria-activedescendant={open && matches[active] ? listId+'-'+active : undefined} autoComplete="off" placeholder={placeholder} disabled={disabled} value={query} onFocus={()=>setOpen(true)} onChange={e=>{setQuery(e.target.value);setOpen(true);setActive(0)}} onBlur={()=>{setOpen(false);setEditing(false)}} onKeyDown={e=>{if(e.key==='Escape'){setOpen(false);return}if(e.key==='ArrowDown'){e.preventDefault();setOpen(true);setActive(i=>Math.min(i+1,Math.max(0,matches.length-1)))}else if(e.key==='ArrowUp'){e.preventDefault();setActive(i=>Math.max(0,i-1))}else if(e.key==='Enter'&&open&&matches[active]){e.preventDefault();choose(matches[active])}}}/><ChevronDown className="patient-search-arrow" size={16} aria-hidden="true"/>
-      {open&&placement&&createPortal(<div style={placement} className="patient-search-results" id={listId} role="listbox">{matches.length?matches.map((p,i)=><button type="button" id={listId+'-'+i} role="option" aria-selected={false} className={i===active?'active':''} key={p.id} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(p)}><span>{display(p)}</span></button>):<div className="patient-search-empty">{emptyMessage}</div>}{results.length>5&&<div className="patient-search-empty">Showing 5 results. Type to narrow results.</div>}</div>,document.body)}</div>
+    {!searchable && selected && !editing ? <div className="patient-search-selected"><span title={display(selected)}>{display(selected)}</span><button type="button" disabled={disabled} onClick={() => { setEditing(true); setQuery(''); setOpen(true); setActive(0); setTimeout(() => inputRef.current?.focus(), 0) }} aria-label={'Change '+label.toLowerCase()}><ChevronDown size={16}/></button></div> : <>
+      <div className={'patient-search-control'+(searchable?' location-picker':'')}>
+        {searchable && <Search size={16} className="location-search-icon" aria-hidden="true"/>}
+        <input ref={inputRef} id={listId+'-input'} role="combobox" aria-label={label} aria-required={required}
+          aria-invalid={missing} aria-describedby={missing ? listId+'-error' : undefined}
+          aria-autocomplete="list" aria-expanded={open} aria-controls={listId}
+          aria-activedescendant={open && matches[active] ? listId+'-'+active : undefined}
+          autoComplete="off" placeholder={placeholder} disabled={disabled}
+          title={selected ? display(selected) : undefined}
+          value={searchable && !open && selected ? display(selected) : query}
+          onFocus={openList} onClick={()=>{if(searchable && !open) openList()}}
+          onChange={e=>{setQuery(e.target.value);setOpen(true);setActive(0)}}
+          onBlur={()=>{if(searchable) closeList(); else {setOpen(false);setEditing(false)}}}
+          onKeyDown={e=>{
+            if(searchable && !open && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length===1 || e.key==='Backspace')){
+              e.preventDefault()
+              openList()
+              setQuery(e.key==='Backspace'?'':e.key)
+              return
+            }
+            if(e.key==='Escape' && open){e.stopPropagation();closeList();return}
+            if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+              e.preventDefault()
+              if(!open){openList();return}
+              setActive(i=>Math.max(0,Math.min(i+(e.key==='ArrowDown'?1:-1),matches.length-1)))
+            } else if(e.key==='Enter'&&open){
+              e.preventDefault()
+              if(matches[active]) choose(matches[active])
+            }
+          }}/>
+        {searchable ? <button type="button" className="location-toggle" tabIndex={-1} disabled={disabled}
+          aria-label={(open?'Close ':'Show ')+label.toLowerCase()+' options'} aria-expanded={open}
+          onMouseDown={e=>e.preventDefault()} onClick={()=>{
+            if(open) return closeList()
+            inputRef.current?.focus()
+            openList()
+          }}><ChevronDown size={16} aria-hidden="true"/></button>
+          : <ChevronDown className="patient-search-arrow" size={16} aria-hidden="true"/>}
+        {open&&placement&&createPortal(<div style={placement} className="patient-search-results" id={listId} role="listbox">{matches.length?matches.map((p,i)=><button type="button" id={listId+'-'+i} role="option" tabIndex={-1} aria-selected={p.id===value} className={i===active?'active':''} key={p.id} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(p)}><span>{display(p)}</span></button>):<div className="patient-search-empty">{emptyMessage}</div>}{!searchable&&results.length>5&&<div className="patient-search-empty">Showing 5 results. Type to narrow results.</div>}</div>,document.body)}</div>
       {missing?<small id={listId+'-error'} className="field-error" role="alert">Please select a patient.</small>:null}
     </>}
     {help&&<small>{help}</small>}
@@ -289,7 +341,7 @@ export default function OtherTreatmentsPage({ userId, branch, patientId, patient
         </div></Card>)}
       </>}
       {modal.kind === 'create' && <><DraftNotice draft={treatmentDraft} onRestore={d => { if (d) setForm(d) }}/><div className="form-grid">
-        <PatientSearch showContact={false} placeholder="Search name, birthday or branch" patients={patients} attempted={patientAttempted} value={form.patientId} onChange={id => setForm(f => ({ ...f, patientId:id }))}/>
+        <PatientSearch searchable showContact={false} placeholder="Search name, birthday or branch" patients={patients} attempted={patientAttempted} value={form.patientId} onChange={id => setForm(f => ({ ...f, patientId:id }))}/>
         <Field label="Branch" value={form.branch} options={branch === 'All branches' ? branches.slice(1) : [branch]} onChange={e => { setVisitStock({}); setForm({ ...form, branch: e.target.value, items: form.items.map(x => ({ ...x, stockLineId: '' })) }) }} required/>
         <Field label="Administered by" value={form.administeredBy} onChange={e => setForm({ ...form, administeredBy: e.target.value })} required/>
         <Field label="Given at" value="Recorded automatically when saved" disabled/>
