@@ -47,7 +47,8 @@ export function toUser(row: { id: string; name: string; email: string; role: str
     branchName: row.branchName,
     employeeId: row.employeeId,
     allBranches: ALL_BRANCH_ROLES.includes(row.role),
-    ...(process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? { temporaryBranchEnabled: true, homeBranchName: row.branchName, strictBranchScope: !ALL_BRANCH_ROLES.includes(row.role) } : {})
+    strictBranchScope: !ALL_BRANCH_ROLES.includes(row.role),
+    ...(process.env.TEMPORARY_BRANCH_ENABLED === 'true' ? { temporaryBranchEnabled: true, homeBranchName: row.branchName } : {})
   }
 }
 

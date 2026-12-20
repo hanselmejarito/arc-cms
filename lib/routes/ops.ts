@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ApiRouter } from '../router.js'
 import { z } from 'zod'
-import type { AuditLog, ContributionOverride, Employee, FinanceEntry, InventoryLine, LedgerRow, Movement, OvertimeRequest, PayrollInput, ReceivedRow, Refund, User } from '@prisma/client'
+import type { Prisma, AuditLog, ContributionOverride, Employee, FinanceEntry, InventoryLine, LedgerRow, Movement, OvertimeRequest, PayrollInput, ReceivedRow, Refund, User } from '@prisma/client'
 import { prisma } from '../prisma.js'
 import { audit } from '../audit.js'
 import { canAccessBranch, hashPassword, requireAny, requireAuth, requirePage, type AuthedUser } from '../auth.js'
@@ -102,14 +102,15 @@ export async function workspaceExtras(user: AuthedUser) {
   const payrollAdmin = PEOPLE_ADMINS.includes(user.role as typeof PEOPLE_ADMINS[number])
   const seeContrib = canPage(user.role, 'payroll') || canPage(user.role, 'payslips')
   const seeOt = canPage(user.role, 'attendance') || canPage(user.role, 'payslips') || canPage(user.role, 'payroll')
+  const branchFilter = user.allBranches ? undefined : { branch: user.branchName || { in: [] } }
   const [branches, inventory, ledger, received, movements, finance, refunds, employees, attendance, users, payrollInputs, contributionOverrides, attendanceCorrectionRows, overtimeRequests] = await Promise.all([
     prisma.branch.findMany({ orderBy: { name: 'asc' } }),
-    canInv ? prisma.inventoryLine.findMany() : Promise.resolve([] as InventoryLine[]),
-    canInv ? prisma.ledgerRow.findMany({ orderBy: { date: 'asc' } }) : Promise.resolve([] as LedgerRow[]),
-    canInv ? prisma.receivedRow.findMany({ orderBy: { date: 'asc' } }) : Promise.resolve([] as ReceivedRow[]),
-    canInv ? prisma.movement.findMany({ orderBy: [{ date: 'desc' }, { id: 'desc' }] }) : Promise.resolve([] as Movement[]),
-    canFin || canPay ? prisma.financeEntry.findMany({ orderBy: { date: 'desc' } }) : Promise.resolve([] as FinanceEntry[]),
-    canRef || canPay ? prisma.refund.findMany({ orderBy: { requested: 'desc' } }) : Promise.resolve([] as Refund[]),
+    canInv ? prisma.inventoryLine.findMany({ where: branchFilter }) : Promise.resolve([] as InventoryLine[]),
+    canInv ? prisma.ledgerRow.findMany({ where: branchFilter, orderBy: { date: 'asc' } }) : Promise.resolve([] as LedgerRow[]),
+    canInv ? prisma.receivedRow.findMany({ where: branchFilter, orderBy: { date: 'asc' } }) : Promise.resolve([] as ReceivedRow[]),
+    canInv ? prisma.movement.findMany({ where: branchFilter, orderBy: [{ date: 'desc' }, { id: 'desc' }] }) : Promise.resolve([] as Movement[]),
+    canFin || canPay ? prisma.financeEntry.findMany({ where: branchFilter, orderBy: { date: 'desc' } }) : Promise.resolve([] as FinanceEntry[]),
+    canRef || canPay ? prisma.refund.findMany({ where: branchFilter, orderBy: { requested: 'desc' } }) : Promise.resolve([] as Refund[]),
     canEmp ? prisma.employee.findMany({ orderBy: { id: 'asc' }, include: { users: { select: { email: true } }, payrollEligibilityHistory: true } }) : Promise.resolve([] as Employee[]),
     prisma.attendance.findMany({
       where: payrollAdmin ? (user.allBranches ? {} : { branch: user.branchName || '' }) : { userId: user.id },
@@ -1291,6 +1292,16 @@ opsRouter.patch('/branches/:name', requirePage('branches'), async (req, res) => 
   }
 })
 
+// The unique user/date constraint decides simultaneous first punches.
+async function createAttendance(args: { data: Prisma.AttendanceUncheckedCreateInput }) {
+  try {
+    return await prisma.attendance.create(args)
+  } catch (error) {
+    if ((error as { code?: string }).code === 'P2002') return null
+    throw error
+  }
+}
+
 opsRouter.post('/attendance/in', requirePage('attendance'), async (req, res) => {
   const user = req.user!
   const instant = new Date(), date = clinicDate(instant), at = clinicTime(instant)
@@ -1305,10 +1316,10 @@ opsRouter.post('/attendance/in', requirePage('attendance'), async (req, res) => 
   const dutyBranch = await assertBranch(where)
   if (process.env.TEMPORARY_BRANCH_ENABLED === 'true' && (dutyBranch.status !== 'Active' || !dutyBranch.morning)) return deny(res, 'Morning duty is not available at this branch.', 400)
   const row = existing
-    ? await prisma.attendance.update({ where: { id: existing.id }, data: { clockIn: at, branch: where, homeBranchAtMorning: duty || user.homeBranchName || user.branchName, roleAtMorning: dutyEmployee?.role || user.role, rateAtMorning: dutyEmployee?.rate ?? null, officerAtMorning: dutyEmployee?.officer ?? null, benefitsAtMorning: dutyEmployee?.benefits ?? null, source: 'Time In button', device: 'Branch workstation' } })
-    : await prisma.attendance.create({
+    ? await prisma.attendance.updateMany({ where: { id: existing.id, clockIn: '', nightClockIn: '' }, data: { clockIn: at, branch: where, homeBranchAtMorning: duty || user.homeBranchName || user.branchName, roleAtMorning: dutyEmployee?.role || user.role, rateAtMorning: dutyEmployee?.rate ?? null, officerAtMorning: dutyEmployee?.officer ?? null, benefitsAtMorning: dutyEmployee?.benefits ?? null, source: 'Time In button', device: 'Branch workstation' } }).then(result => result.count ? prisma.attendance.findUniqueOrThrow({ where: { id: existing.id } }) : null)
+    : await createAttendance({
       data: {
-        id: await nextId(prisma.attendance, 'ATT-', 4),
+        id: 'ATT-' + randomUUID(),
         userId: user.id,
         date,
         clockIn: at,
@@ -1323,6 +1334,7 @@ opsRouter.post('/attendance/in', requirePage('attendance'), async (req, res) => 
         device: 'Branch workstation'
       }
     })
+  if (!row) return deny(res, 'Attendance changed. Refresh to check your Time In.', 409)
   await audit(req, { module: 'Attendance', action: 'Time In recorded at ' + at + ' · ' + where, record: user.name, branch: where })
   res.json(attendanceClient({ ...row, user: { employeeId: user.employeeId, name: user.name } }))
 })
@@ -1334,7 +1346,11 @@ opsRouter.post('/attendance/out', requirePage('attendance'), async (req, res) =>
   const existing = await prisma.attendance.findUnique({ where: { userId_date: { userId: user.id, date } } })
   if (!existing?.clockIn) return deny(res, 'Time In first', 409)
   if (existing.clockOut) return deny(res, 'Time Out already recorded', 409)
-  const row = await prisma.attendance.update({ where: { id: existing.id }, data: { clockOut: at } })
+  const changed = await prisma.attendance.updateMany({
+    where: { id: existing.id, clockIn: existing.clockIn, clockOut: '' }, data: { clockOut: at }
+  })
+  if (!changed.count) return deny(res, 'Attendance changed. Refresh to check your Time Out.', 409)
+  const row = await prisma.attendance.findUniqueOrThrow({ where: { id: existing.id } })
   await audit(req, { module: 'Attendance', action: 'Time Out recorded at ' + at, record: user.name, branch: existing.branch })
   res.json(attendanceClient({ ...row, user: { employeeId: user.employeeId, name: user.name } }))
 })
@@ -1356,7 +1372,7 @@ opsRouter.post('/attendance/night/in', requirePage('attendance'), async (req, re
   if (existing?.clockOut && existing.clockOut > at) return deny(res, 'Night Time In cannot precede morning Time Out.', 409)
   const row = existing
     ? await prisma.attendance.updateMany({ where: { id: existing.id, nightClockIn: '', nightClockOut: '', ...(existing.clockIn ? { clockOut: existing.clockOut } : { clockIn: '' }) }, data: { nightClockIn: at, nightBranch: dutyBranchName, homeBranchAtNight: emp.branch, roleAtNight: emp.role, rateAtNight: emp.rate, officerAtNight: emp.officer, benefitsAtNight: emp.benefits } }).then(async result => result.count ? prisma.attendance.findUniqueOrThrow({ where: { id: existing.id } }) : null)
-    : await prisma.attendance.create({ data: { id: await nextId(prisma.attendance, 'ATT-', 4), userId: user.id, date, branch: dutyBranchName, nightBranch: dutyBranchName, homeBranchAtNight: emp.branch, roleAtNight: emp.role, rateAtNight: emp.rate, officerAtNight: emp.officer, benefitsAtNight: emp.benefits, nightClockIn: at, source: 'Time In button', device: 'Branch workstation' } })
+    : await createAttendance({ data: { id: 'ATT-' + randomUUID(), userId: user.id, date, branch: dutyBranchName, nightBranch: dutyBranchName, homeBranchAtNight: emp.branch, roleAtNight: emp.role, rateAtNight: emp.rate, officerAtNight: emp.officer, benefitsAtNight: emp.benefits, nightClockIn: at, source: 'Time In button', device: 'Branch workstation' } })
   if (!row) return deny(res, 'Attendance changed. Reload and try again.', 409)
   await audit(req, { module: 'Attendance', action: 'Night Time In recorded at ' + at, record: user.name, branch: dutyBranchName })
   return res.json(attendanceClient({ ...row, user: { employeeId: user.employeeId, name: user.name } }))
@@ -1569,9 +1585,9 @@ opsRouter.post('/attendance/correct', requireAny('attendance'), async (req, res)
   const resetBreak = row && shouldResetMorningBreak(k, row[k], parsed.data.updated, !!(configuredBreak || (process.env.TEMPORARY_BRANCH_ENABLED === 'true' && row.roleAtMorning) || (['Muñoz', 'Palayan'].includes(row.branch) && row.date >= '2026-11-11')))
   const saved = row
     ? await prisma.attendance.update({ where: { id: row.id }, data: { [k]: parsed.data.updated, corrected: true, ...(resetBreak ? { reviewedBreakMinutes: null, breakReviewedAt: null, breakReviewedBy: null } : {}) } })
-    : await prisma.attendance.create({
+    : await createAttendance({
       data: {
-        id: await nextId(prisma.attendance, 'ATT-', 4),
+        id: 'ATT-' + randomUUID(),
         userId: targetId,
         date: parsed.data.date,
         clockIn: k === 'clockIn' ? parsed.data.updated : '',
@@ -1582,6 +1598,7 @@ opsRouter.post('/attendance/correct', requireAny('attendance'), async (req, res)
         corrected: true
       }
     })
+  if (!saved) return deny(res, 'Attendance changed. Reload and review the correction.', 409)
   const target = await prisma.user.findUnique({ where: { id: targetId } })
   const entry = await audit(req, {
     module: 'Attendance',

@@ -1,6 +1,29 @@
 # ARC-CMS handoff
 
-Snapshot: 10 December 2026 (Asia/Manila). Based on local code and prior conversation evidence. Verify Git, the target database and hosted deployment before acting; this document can become outdated.
+## Current local checkpoint after 90345a1
+
+The local changes below take precedence over the December 10 notes. No push or deployment yet. No new migration required. Keep the demo and production separate.
+
+### What changed
+
+- Branch-specific staff now have scoped patient access with temporary duty enabled or disabled. In Admissions → New admission → Returning patient → Find at another branch, enter the registered name and birthday. Confirm the limited match before saving. A completed case can lead to a new registry on the same profile. An ongoing case at another branch requires referral. Admin and Superadmin retain all-branch access.
+- Clinical and operations queries filter by branch in PostgreSQL while preserving admission history and accepted referral links for reporting. Identity matching first narrows candidates by birthday.
+- Both patient creation paths recheck identity under the transaction lock. New attendance rows use unique IDs like manual entries. Conditional writes prevent duplicate punches and audit events. If a stock debit loses a concurrent update, the transaction locks the row and retries the stock calculation once.
+- The referral duplicate test resolves dependencies relative to the loaded module.
+
+### Local verification
+
+- TypeScript passed. Isolated API tests covered cross-branch matching, completed and ongoing visits, duplicate prevention and referral acceptance with both duty settings. The six clinical datasets matched before and after query changes for Guimba and Laur.
+- Two concurrent runs with fictional nurses covered all 13 branches. The second recorded 13 Time Ins and 13 Time Outs with one audit event each, 19 distinct registries, one profile for simultaneous duplicate submissions, one paid bill and one accepted transfer. Five two-site doses consumed two five-use vials. The sixth request was rejected without another movement.
+- Local-only harnesses in ignored tmp include qa-scope.ts, qa-perf.ts and qa-race3.ts / qa-race4.ts. Synthetic records remain in separate local schemas. Check the target and isolation before reuse. The LoginThrottle table comes from SQL migration 20261201000000_login_throttle and is absent from schema-only setup.
+
+### Resume here
+
+1. Run local in-app browser regression with fictional data. Check nurse and admin menus, matching, returning admissions, referral acceptance and dose history after refresh, signatures, RER, treatment, inventory, payments, refunds, attendance, payroll, ABRR and Defaulters.
+2. Review production security, credentials, session expiry, branch permissions and backup recovery. API timings do not establish VPS capacity. Review results with Hansel before pushing.
+3. Await client payment arrangements for OVHcloud Singapore and Cloudflare. Confirm ownership and provisioning before deployment. Prepare TLS, migrations, encrypted offsite backups, a restore test, production smoke tests, manuals and turnover. SMS provider and volume remain pending.
+
+## Earlier snapshot from 10 December 2026
 
 ## Working with Hansel
 

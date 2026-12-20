@@ -11,7 +11,7 @@ process.loadEnvFile('.env'); process.env.TEMPORARY_BRANCH_ENABLED='false'
 function load(file, dependencies) {
   const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText
   const exports = {}
-  new Function('require', 'exports', 'module', js)(name => name in dependencies ? dependencies[name] : require(name), exports, { exports })
+  new Function('require', 'exports', 'module', js)(name => name in dependencies ? dependencies[name] : require('node:module').createRequire(path.resolve(file))(name), exports, { exports })
   return exports
 }
 async function main() {

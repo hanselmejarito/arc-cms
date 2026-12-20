@@ -18,7 +18,7 @@ import { autoDay0Skip, createDoseInTx, day0DoseOf, resolveVaccinator, tryAutoDay
 import { applyConsume, applyRestore, doseUses } from '../inventory.js'
 import { nextId } from '../ids.js'
 import {
-  doseClient, encounterClient, inventoryClient, movementClient, noteClient, patientClient, patientDirectory,
+  doseClient, encounterClient, inventoryClient, movementClient, noteClient, patientClient,
   paymentClient, referralClient, refundClient
 } from '../map.js'
 import { issueRegistry, issueTxn, nextPrefixedId, peekRegistry } from '../registry.js'
@@ -50,19 +50,32 @@ function inScopeEncounter(user: AuthedUser, e: { branch: string; transferredTo: 
 
 clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
   const user = req.user!
-  const extras = await workspaceExtras(user)
   const canClinical = ['patients', 'admissions', 'exposure', 'treatments', 'notes', 'schedule'].some(p => canPage(user.role, p))
   if (!canClinical) {
-    return res.json({ patients: [], encounters: [], doses: [], notes: [], payments: [], referrals: [], audit: [], ...extras })
+    return res.json({ patients: [], encounters: [], doses: [], notes: [], payments: [], referrals: [], audit: [], ...await workspaceExtras(user) })
   }
-  const [patients, encounters, doses, notes, paymentRows, referrals, auditRows] = await Promise.all([
-    prisma.patient.findMany({ orderBy: { name: 'asc' } }),
-    prisma.encounter.findMany(),
-    prisma.dose.findMany(),
-    prisma.progressNote.findMany({ orderBy: { date: 'desc' } }),
-    prisma.payment.findMany({ orderBy: { date: 'desc' } }),
-    prisma.referral.findMany({ orderBy: { date: 'desc' } }),
-    prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 80 })
+  const branch = user.branchName
+  const local: Prisma.EncounterWhereInput = branch
+    ? { OR: [{ branch }, { transferredTo: branch }] } : { id: { in: [] } }
+  // Keep previous admissions for classification and the entire accepted transfer chain.
+  // The response below still restricts visits and dose links independently.
+  const history: Prisma.EncounterWhereInput = { patient: { encounters: { some: local } } }
+  const scoped = <T,>(where: T) => user.allBranches ? undefined : where
+  const [patients, encounters, doses, notes, paymentRows, referrals, auditRows, extras] = await Promise.all([
+    prisma.patient.findMany({ where: scoped<Prisma.PatientWhereInput>(branch ? {
+      OR: [{ branch }, { encounters: { some: local } }, { otherTreatments: { some: { branch } } }]
+    } : { id: { in: [] } }), orderBy: { name: 'asc' } }),
+    prisma.encounter.findMany({ where: scoped(history) }),
+    prisma.dose.findMany({ where: scoped({ OR: [{ encounter: history }, ...(branch ? [{ branch }] : [])] }) }),
+    prisma.progressNote.findMany({ where: scoped({ encounter: local }), orderBy: { date: 'desc' } }),
+    prisma.payment.findMany({ where: scoped(branch && canPage(user.role, 'payments')
+      ? { branch } : { encounter: local }), orderBy: { date: 'desc' } }),
+    prisma.referral.findMany({ where: scoped({ OR: [
+      ...(branch ? [{ from: branch }, { to: branch }] : []),
+      { status: 'Accepted', encounter: history }
+    ] }), orderBy: { date: 'desc' } }),
+    prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 80 }),
+    workspaceExtras(user)
   ])
   const otherPaid = (canPage(user.role, 'payments') || canPage(user.role, 'reports')) ? await prisma.otherTreatment.findMany({
     where: { ...(user.allBranches ? {} : { branch: user.branchName || '' }), payment: { isNot: null } },
@@ -75,9 +88,6 @@ clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
   const paidVisitIds = otherPaid.map(t => t.visitId).filter((id): id is string => !!id)
   const paidVisitServices = paidVisitIds.length ? await prisma.otherTreatment.findMany({ where: { visitId: { in: paidVisitIds } }, select: { visitId: true, service: true }, orderBy: { reference: 'asc' } }) : []
   const otherPending = otherPendingClients(unpaidVisitRows)
-  const standalonePatientIds = user.allBranches ? new Set<string>() : new Set(
-    (await prisma.otherTreatment.findMany({ where: { branch: user.branchName || '' }, select: { patientId: true }, distinct: ['patientId'] })).map(t => t.patientId)
-  )
   const scopedEnc = encounters.filter(e => inScopeEncounter(user, e))
   const payments = paymentRows
   const scopedIds = new Set(scopedEnc.map(e => e.id))
@@ -96,21 +106,7 @@ clinicalRouter.get('/clinical', requirePage('dashboard'), async (req, res) => {
     const summary = { ids, origin, rig: recordedRigs.some(item => item!.brand!.toUpperCase() === 'HRIG') ? 'HRIG' : recordedRigs.length ? 'ERIG' : '', died: related.some(item => item.died) }
     for (const id of ids) reportSummaries.set(id, summary)
   }
-  const lastByPatient = new Map<string, string>()
-  for (const e of [...encounters].sort((a, b) => b.date.localeCompare(a.date))) {
-    if (!lastByPatient.has(e.patientId)) lastByPatient.set(e.patientId, e.registry)
-  }
-  const patientRows = patients.filter(p => !user.strictBranchScope || p.branch === user.branchName || scopedEnc.some(e => e.patientId === p.id) || standalonePatientIds.has(p.id)).map(p => {
-    const hasScopedVisit = scopedEnc.some(e => e.patientId === p.id) || standalonePatientIds.has(p.id)
-    const home = user.allBranches || p.branch === user.branchName
-    if (home || hasScopedVisit) return patientClient(p)
-    return {
-      ...patientDirectory(p, lastByPatient.get(p.id)),
-      age: p.age, sex: p.sex, municipality: p.municipality, municipalityOther: p.municipalityOther,
-      guardian: '', senior: false, pwd: false, vetmed: false, philhealth: p.philhealth,
-      classification: p.classification
-    }
-  })
+  const patientRows = patients.map(p => patientClient(p))
   res.json({
     patients: patientRows,
     encounters: scopedEnc.map(e => {
@@ -185,14 +181,35 @@ const patientSchema = z.object({
 const hasPatientAddress = (p: { address?: string | null, municipality?: string | null, municipalityOther?: string | null }) =>
   !!(p.address?.trim() && p.municipality?.trim() && (p.municipality !== 'Others' || p.municipalityOther?.trim()))
 
+function matchCandidates(birthday: string, db: Pick<Prisma.TransactionClient, 'patient'> = prisma) {
+  return db.patient.findMany({ where: { birthday },
+    select: { id: true, name: true, branch: true, first: true, middle: true, last: true, birthday: true } })
+}
+
+const identitySchema = z.object({
+  first: z.string().trim().min(1), middle: z.string().trim().optional(),
+  last: z.string().trim().min(1), birthday: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+})
+
+// Keep identifying search terms out of URLs and access logs.
+clinicalRouter.post('/patients/match', requirePage('admissions'), async (req, res) => {
+  const parsed = identitySchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'Enter first name, last name and birthday.' })
+  const rows = await matchCandidates(parsed.data.birthday)
+  const matches = rows.filter(p => samePerson(p, parsed.data))
+  if (matches.length > 1) return res.status(409).json({ error: 'Multiple matches. Ask an administrator to verify the patient.' })
+  const hit = matches[0]
+  res.json({ match: hit ? { id: hit.id, name: hit.name, branch: hit.branch } : null })
+})
+
 clinicalRouter.get('/patients/match', requirePage('admissions'), async (req, res) => {
   const last = String(req.query.last || ''), first = String(req.query.first || '')
   const middle = String(req.query.middle || ''), birthday = String(req.query.birthday || '')
   if (!last || !first || !birthday) return res.json({ match: null })
-  const all = await prisma.patient.findMany()
+  const all = await matchCandidates(birthday)
   const hit = all.find(p => samePerson(p, { last, first, middle, birthday }))
   if (!hit) return res.json({ match: null })
-  if (req.user!.strictBranchScope && !await temporaryPatientAllowed(req.user!, hit.id)) return res.json({ match: null })
+  if (req.user!.strictBranchScope && !await temporaryPatientAllowed(req.user!, hit.id)) return res.json({ match: { id: hit.id, name: hit.name, branch: hit.branch } })
   const lastEnc = await prisma.encounter.findFirst({ where: { patientId: hit.id, ...(req.user!.strictBranchScope ? { OR: [{ branch: req.user!.branchName || '' }, { transferredTo: req.user!.branchName || '' }] } : {}) }, orderBy: { date: 'desc' } })
   res.json({
     match: {
@@ -217,10 +234,10 @@ clinicalRouter.post('/patients', requirePage('patients'), async (req, res) => {
   if (!req.user!.allBranches && form.branch !== req.user!.branchName) {
     return res.status(403).json({ error: 'This is not your branch' })
   }
-  const all = await prisma.patient.findMany()
+  const all = await matchCandidates(form.birthday)
   const hit = all.find(p => samePerson(p, form))
   if (hit) {
-    if (req.user!.strictBranchScope && !await temporaryPatientAllowed(req.user!, hit.id)) return res.status(409).json({ error: 'A matching patient may exist. Ask an administrator for assistance.' })
+    if (req.user!.strictBranchScope && !await temporaryPatientAllowed(req.user!, hit.id)) return res.status(409).json({ error: 'Matching record at another branch. In Admissions, choose Returning patient and Find at another branch.' })
     const lastEnc = await prisma.encounter.findFirst({ where: { patientId: hit.id, ...(req.user!.strictBranchScope ? { OR: [{ branch: req.user!.branchName || '' }, { transferredTo: req.user!.branchName || '' }] } : {}) }, orderBy: { date: 'desc' } })
     return res.status(409).json({
       error: hit.branch === form.branch
@@ -231,6 +248,8 @@ clinicalRouter.post('/patients', requirePage('patients'), async (req, res) => {
   }
   const created = await prisma.$transaction(async tx => {
     const id = await nextPrefixedId(tx, 'Patient', 'PT-')
+    // Both creation paths now hold the same transaction-scoped Patient ID lock.
+    if ((await matchCandidates(form.birthday, tx)).some(p => samePerson(p, form))) return null
     const age = ageFrom(form.birthday)
     return tx.patient.create({
       data: {
@@ -245,6 +264,7 @@ clinicalRouter.post('/patients', requirePage('patients'), async (req, res) => {
       }
     })
   })
+  if (!created) return res.status(409).json({ error: 'Patient already registered. Refresh and use Returning patient.' })
   await audit(req, { module: 'Patients', action: 'Created patient master record' + (photo ? ' · photo recorded' : ''), record: created.name, branch: created.branch })
   res.json(patientClient(created))
 })
@@ -323,6 +343,7 @@ clinicalRouter.patch('/patients/:id', requirePage('patients'), async (req, res) 
 })
 
 const admitSchema = z.object({
+  identity: identitySchema.optional(),
   mode: z.enum(['Returning patient', 'New patient']),
   patientId: z.string().optional(),
   patient: patientSchema.optional(),
@@ -354,7 +375,10 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
   let patient = parsed.data.patientId
     ? await prisma.patient.findUnique({ where: { id: parsed.data.patientId } })
     : null
-  if (patient && user.strictBranchScope && !await temporaryPatientAllowed(user, patient.id)) return res.status(403).json({ error: 'This patient is not available at your duty branch.' })
+  const external = !!patient && user.strictBranchScope && !await temporaryPatientAllowed(user, patient.id)
+  if (external && patient && (mode !== 'Returning patient' || !parsed.data.identity || !samePerson(patient, parsed.data.identity))) {
+    return res.status(403).json({ error: 'Verify the patient using Find at another branch.' })
+  }
 
   let photo: string | null | undefined
   if (mode === 'New patient') {
@@ -363,10 +387,10 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
     if (!parsed.data.patient) return res.status(400).json({ error: 'Last name, first name, birthday, gender, cellphone, address and municipality are required. Specify the municipality when Others is selected.' })
     const form = parsed.data.patient
     if (!hasPatientAddress(form)) return res.status(400).json({ error: 'Address and municipality are required. Specify the municipality when Others is selected.' })
-    const all = await prisma.patient.findMany()
+    const all = await matchCandidates(form.birthday)
     const hit = all.find(p => samePerson(p, form))
     if (hit) {
-      if (user.strictBranchScope && !await temporaryPatientAllowed(user, hit.id)) return res.status(409).json({ error: 'A matching patient may exist. Ask an administrator for assistance.' })
+      if (user.strictBranchScope && !await temporaryPatientAllowed(user, hit.id)) return res.status(409).json({ error: 'Matching record at another branch. In Admissions, choose Returning patient and Find at another branch.' })
       const lastEnc = await prisma.encounter.findFirst({ where: { patientId: hit.id, ...(req.user!.strictBranchScope ? { OR: [{ branch: req.user!.branchName || '' }, { transferredTo: req.user!.branchName || '' }] } : {}) }, orderBy: { date: 'desc' } })
       return res.status(409).json({
         error: hit.branch === visit.branch
@@ -379,15 +403,24 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
     return res.status(400).json({ error: 'Select the returning patient' })
   }
 
-  const allEnc = await prisma.encounter.findMany({ where: patient ? { patientId: patient.id } : undefined })
-  const allDoses = await prisma.dose.findMany()
+  const [allEnc, allDoses] = patient ? await Promise.all([
+    prisma.encounter.findMany({ where: { patientId: patient.id } }),
+    prisma.dose.findMany({ where: { encounter: { patientId: patient.id } } })
+  ]) : [[], []]
   if (patient) {
+    const active = allEnc.filter(e => !e.past && e.remark !== 'Transferred')
+      .sort((a,b) => b.date.localeCompare(a.date) || b.registry.localeCompare(a.registry))
+    const latest = active[0]
+    if (latest && !canAccessBranch(user, servicingBranch(latest)) && statusOf(latest, allDoses) !== 'Complete') {
+      return res.status(409).json({ error: 'Case not complete. Contact the servicing branch for referral or review.' })
+    }
+    if (external && !latest) return res.status(409).json({ error: 'No completed case found. Ask an administrator for review.' })
     const open = allEnc
       .filter(e => !e.past && ['Ongoing', 'For RER'].includes(statusOf(e, allDoses)))
       .sort((a, b) => b.date.localeCompare(a.date))[0]
     if (open) {
       const other = servicingBranch(open) !== visit.branch && !canAccessBranch(user, servicingBranch(open))
-      if (user.strictBranchScope && !inScopeEncounter(user, open)) return res.status(409).json({ error: 'An existing case requires administrator review before admission.' })
+      if (other || (user.strictBranchScope && !inScopeEncounter(user, open))) return res.status(409).json({ error: 'Contact the servicing branch for a referral before continuing this case.' })
       return res.json({
         continued: true,
         otherBranch: other || servicingBranch(open) !== visit.branch,
@@ -404,6 +437,7 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
       const form = parsed.data.patient
       const forPH = visit.billing === 'For PhilHealth'
       const id = await nextPrefixedId(tx, 'Patient', 'PT-')
+      if ((await matchCandidates(form.birthday, tx)).some(p => samePerson(p, form))) return null
       const age = ageFrom(form.birthday)
       patient = await tx.patient.create({
         data: {
@@ -416,6 +450,11 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
       })
     }
     if (!patient) throw new Error('Select the returning patient')
+    if (mode === 'Returning patient') {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'admit:' + patient.id}))`
+      const count = await tx.encounter.count({ where: { patientId: patient.id } })
+      if (count !== allEnc.length) return null
+    }
     if (visit.billing === 'For PhilHealth' && !patient.philhealth) {
       patient = await tx.patient.update({
         where: { id: patient.id },
@@ -464,6 +503,9 @@ clinicalRouter.post('/admissions', requirePage('admissions'), async (req, res) =
     })
     return { patient, enc, billing, registry }
   })
+  if (!result) return res.status(409).json({ error: mode === 'New patient'
+    ? 'Patient already registered. Refresh and use Returning patient.'
+    : 'Admissions changed. Refresh and check the existing case.' })
 
   await audit(req, {
     module: 'Admission',

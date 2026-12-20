@@ -56,17 +56,25 @@ export async function fifoLine(tx: Tx, item: string, branch: string, batch?: str
 
 export async function applyConsume(tx: Tx, item: string, branch: string, uses = 1, batch?: string, stockLineId?: string) {
   await catchUpBranch(tx, branch)
-  const line = await fifoLine(tx, item, branch, batch, stockLineId)
-  if (!line) return { error: batch ? 'No usable ' + item + ' batch ' + batch + ' at ' + branch : 'No usable ' + item + ' stock at ' + branch } as const
-  const result = consumeLine(line, uses)
-  if ('error' in result) return result
-  const changed = await tx.inventoryLine.updateMany({
-    where: { id: line.id, stock: line.stock, uses: line.uses, used: line.used },
-    data: { uses: result.rest, used: line.used + result.vials, stock: line.stock - result.vials }
-  })
-  if (!changed.count) return { error: 'Stock changed while saving. Reload and try again.' } as const
-  const updated = await tx.inventoryLine.findUniqueOrThrow({ where: { id: line.id } })
-  return { line: updated, vials: result.vials, rest: result.rest, uses }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const line = await fifoLine(tx, item, branch, batch, stockLineId)
+    if (!line) return { error: batch ? 'No usable ' + item + ' batch ' + batch + ' at ' + branch : 'No usable ' + item + ' stock at ' + branch } as const
+    const result = consumeLine(line, uses)
+    if ('error' in result) return result
+    const changed = await tx.inventoryLine.updateMany({
+      where: { id: line.id, stock: line.stock, uses: line.uses, used: line.used, batch: line.batch, expiry: line.expiry, branch, item, usesPerVial: line.usesPerVial },
+      data: { uses: result.rest, used: line.used + result.vials, stock: line.stock - result.vials }
+    })
+    if (!changed.count) {
+      if (attempt === 1) break
+      // Re-read under a row lock. Never retry a dose insert or a completed debit.
+      await tx.$queryRaw`SELECT id FROM "InventoryLine" WHERE id = ${line.id} FOR UPDATE`
+      continue
+    }
+    const updated = await tx.inventoryLine.findUniqueOrThrow({ where: { id: line.id } })
+    return { line: updated, vials: result.vials, rest: result.rest, uses }
+  }
+  return { error: 'Stock changed while saving. Reload and try again.' } as const
 }
 
 export async function applyRestore(tx: Tx, item: string, branch: string, batch: string, uses = 1, stockLineId?: string) {
