@@ -17,11 +17,14 @@ The local changes below take precedence over the December 10 notes. No push or d
 - Two concurrent runs with fictional nurses covered all 13 branches. The second recorded 13 Time Ins and 13 Time Outs with one audit event each, 19 distinct registries, one profile for simultaneous duplicate submissions, one paid bill and one accepted transfer. Five two-site doses consumed two five-use vials. The sixth request was rejected without another movement.
 - Local-only harnesses in ignored tmp include qa-scope.ts, qa-perf.ts and qa-race3.ts / qa-race4.ts. Synthetic records remain in separate local schemas. Check the target and isolation before reuse. The LoginThrottle table comes from SQL migration 20261201000000_login_throttle and is absent from schema-only setup.
 
-### Resume here
+### Local verification after e0d202c
 
-1. Run local in-app browser regression with fictional data. Check nurse and admin menus, matching, returning admissions, referral acceptance and dose history after refresh, signatures, RER, treatment, inventory, payments, refunds, attendance, payroll, ABRR and Defaulters.
-2. Review production security, credentials, session expiry, branch permissions and backup recovery. API timings do not establish VPS capacity. Review results with Hansel before pushing.
-3. Await client payment arrangements for OVHcloud Singapore and Cloudflare. Confirm ownership and provisioning before deployment. Prepare TLS, migrations, encrypted offsite backups, a restore test, production smoke tests, manuals and turnover. SMS provider and volume remain pending.
+- Optimized build and type checks passed. Build lint was skipped. 43 standalone CJS checks passed after repairing test imports. Request security, login throttle and the isolated referral refund batch passed.
+- Browser smoke checks covered admin screens, Payroll sidebar reload, phone and tablet navigation, nurse access restrictions, cross-branch matching and Defaulters follow-up persistence. Full referral, signature and refund journeys still need browser verification.
+- Fixed current-duty lookup using Manila date. Browser verification with an unclosed Laur shift yesterday and Guimba duty today confirmed Guimba vaccinator selection, Day 0 with signature pending, two vaccine uses, Day 3 next and cash payment persistence on a fictional Category III case.
+- PrEP recorded billing tests cover no charge before local Day 0, one pending Walk-in charge after Day 0, repeated synchronization, membership preservation and Day 7. Historical PrEP with non-Walk-in billing and recorded doses now requires review before automatic billing reclassification.
+- Keep staff onboarding credentials temporary. Admin owns rotation. Existing logins unchanged. Sessions expire after 12 hours or 7 days with Remember enabled.
+- Hold release pending review. Cloudflare domain registration confirmed by user screenshots. OVH provisioning remains unconfirmed. Verify TLS, migrations, offsite backups and recovery before live use.
 
 ## Earlier snapshot from 10 December 2026
 

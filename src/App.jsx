@@ -144,14 +144,16 @@ export default function App(){
    setExpanded(next)
    try { if(groupKey) localStorage.setItem(groupKey,JSON.stringify(next)) } catch {}
  }
- React.useEffect(()=>{
+ React.useLayoutEffect(()=>{
+   // Restoring other groups above the active link also changes its position.
+   if(!ready||!logged||loginTransition)return
    const list=navRef.current
    const active=list?.querySelector('.nav-link.active')
    if(!active?.offsetHeight)return
    const item=active.getBoundingClientRect(), bounds=list.getBoundingClientRect()
    if(item.top<bounds.top)list.scrollTop+=item.top-bounds.top-8
    else if(item.bottom>bounds.bottom)list.scrollTop+=item.bottom-bounds.bottom+8
- },[page,logged,sidebar,mobile,expanded[activeGroup],compactNav,compactGroup])
+ },[page,ready,logged,loginTransition,sidebar,mobile,expanded,compactNav,compactGroup])
  const [patientId,setPatientState]=React.useState(route.patientId||'')
  const setPatientId=id=>{patientRef.current=id||'';setPatientState(id||'')}
  const [encounterId,setEncounterId]=React.useState(null)

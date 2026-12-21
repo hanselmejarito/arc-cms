@@ -6,7 +6,7 @@ function load(file, deps = {}) {
   return out
 }
 const server = load('lib/clinical.ts')
-const client = load('src/data.js', { './timeFormat': load('src/timeFormat.js'), '../lib/shiftPreview': load('lib/shiftPreview.ts') })
+const client = load('src/data.js', { './complaintRegions.js':load('src/complaintRegions.js'), './timeFormat': load('src/timeFormat.js'), '../lib/shiftPreview': load('lib/shiftPreview.ts') })
 const e = { id: 'test', date: '2026-11-01', biteDate: '2026-11-01', rer: true, died: false, preExp: false, booster: false, category: 'III', pepEligible: true, regimen: 'ID', remark: '', animalStatus: 'Alive' }
 const base = [{ encounterId: 'test', day: 'D0', date: '2026-11-01', animalStatus: 'Alive' }, { encounterId: 'test', day: 'D3', date: '2026-11-04', animalStatus: 'Alive' }, { encounterId: 'test', day: 'D7', date: '2026-11-08', animalStatus: 'Alive' }]
 const optional = { ...e, day14Workflow: 'optional', animalStatus: 'Dead' }

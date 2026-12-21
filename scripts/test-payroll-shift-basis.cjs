@@ -11,7 +11,7 @@ function load(file, deps = {}) {
 const basis = load('src/payrollBasis.js')
 const shifts = load('lib/shiftPreview.ts')
 const timeFormat = load('src/timeFormat.js')
-const data = load('src/data.js', { '../lib/shiftPreview': shifts, './timeFormat': timeFormat })
+const data = load('src/data.js', { '../lib/shiftPreview': shifts, './complaintRegions.js':load('src/complaintRegions.js'), './timeFormat': timeFormat })
 const people = load('src/screens/People.jsx', {
   '../data': data, '../timeFormat': timeFormat, '../payrollEligibility': load('src/payrollEligibility.js'), '../payrollBasis': basis, '../api': {}, '../components': {}, './HrPrint': {}, '../StaffSignatures': {}, '../BranchCorrection': {}
 })

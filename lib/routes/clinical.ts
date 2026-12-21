@@ -954,13 +954,17 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   try {
     const result = await prisma.$transaction(async tx => {
       let externalDose: Awaited<ReturnType<typeof tx.dose.findFirst>> = null
-      if (classificationChanged || (becomingBooster && !existing.booster) || becomingPreExp) {
+      const legacyPrepBilling = existing.preExp && nextPreExp && existing.billing !== 'Walk-in'
+      if (classificationChanged || (becomingBooster && !existing.booster) || becomingPreExp || legacyPrepBilling) {
         const linked = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'dose-case:' + (existing.continuedFromEncounterId || existing.id)}))`
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'followup:' + (existing.continuedFromEncounterId || existing.id)}))`
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'rer-payment:' + existing.id}))`
         const current = await tx.encounter.findUniqueOrThrow({ where: { id: existing.id }, select: { category: true, booster: true, preExp: true, billing: true, rer: true } })
         if (current.category !== existing.category || current.booster !== existing.booster || current.preExp !== existing.preExp || current.billing !== existing.billing || current.rer !== existing.rer) throw new Error('Treatment details changed. Reload and try again.')
+        if (legacyPrepBilling && await tx.dose.findFirst({ where: { encounterId: { in: linked } }, select: { id: true } })) {
+          throw new Error('Recorded doses need clinical review before changing PrEP billing to Walk-in.')
+        }
         const protectedBill = await tx.payment.findFirst({ where: { encounterId: { in: linked }, OR: [{ status: { in: ['Paid', 'Review'] } }, { claimValueCentavos: { gt: 0 } }] }, select: { id: true } })
         if (protectedBill) throw new Error('Existing payment or PhilHealth claim value requires Admin review before changing treatment type.')
         if (classificationChanged) {

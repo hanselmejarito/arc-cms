@@ -1,6 +1,6 @@
 const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict')
 function load(file,deps={}){const out={};new Function('require','exports','module',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(n=>n in deps?deps[n]:require(n),out,{exports:out});return out}
-const clinical=load('lib/clinical.ts'),side=load('src/doseSide.js'),inventory=load('lib/inventory.ts',{'./clinical.js':clinical,'./shiftClose.js':{}}),client=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./timeFormat':load('src/timeFormat.js')})
+const clinical=load('lib/clinical.ts'),side=load('src/doseSide.js'),inventory=load('lib/inventory.ts',{'./clinical.js':clinical,'./shiftClose.js':{}}),client=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':load('src/timeFormat.js')})
 const e={id:'E',date:'2026-11-28',branch:'Guimba',registry:'TEST',rer:true,booster:true,preExp:false,regimen:'ID',category:'III',pepEligible:true,brand:'Bioshoot',vaccine:'PVRV',animalStatus:'Alive'}
 const given=[{encounterId:'E',day:'D0',date:'2026-11-28',dose:side.FOUR_SITE_ID}]
 for(const engine of [clinical,client]){assert.equal(engine.caseInfo(e,given,'2026-11-28').status,'Complete');assert.equal(engine.caseInfo(e,[{...given[0],dose:side.TWO_SITE_ID}],'2026-11-28').status,'Ongoing');assert.equal(engine.protocolOf(e,given).days.length,1)}

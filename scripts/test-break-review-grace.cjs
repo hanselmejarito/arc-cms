@@ -5,7 +5,7 @@ function load(file, deps = {}) {
   new Function('exports', 'require', code)(out, name => deps[name] || require(name))
   return out
 }
-const data = load('src/data.js', { './timeFormat': load('src/timeFormat.js'), '../lib/shiftPreview': load('lib/shiftPreview.ts') })
+const data = load('src/data.js', { './complaintRegions.js':load('src/complaintRegions.js'), './timeFormat': load('src/timeFormat.js'), '../lib/shiftPreview': load('lib/shiftPreview.ts') })
 const employee = { id: 'test', branch: 'Talavera', role: 'Nurse', shift: 'Morning Shift' }
 const schedule = [{ name: 'Talavera', schedules: [{ effectiveFrom: '2026-11-01', morningStart: '08:00', morningEnd: '17:00', nurseStart: '08:00', nurseEnd: '17:00', nightEnabled: false }] }]
 const period = data.payPeriods.find(p => p.from <= '2026-11-17' && p.to >= '2026-11-17')

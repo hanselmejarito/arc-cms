@@ -7,7 +7,7 @@ function load(path, dependencies = {}) {
   new Function('exports', 'require', source)(out, name => dependencies[name] || require(name))
   return out
 }
-const data = load('src/data.js', { './timeFormat': load('src/timeFormat.js'), '../lib/shiftPreview': load('lib/shiftPreview.ts') })
+const data = load('src/data.js', { './complaintRegions.js':load('src/complaintRegions.js'), './timeFormat': load('src/timeFormat.js'), '../lib/shiftPreview': load('lib/shiftPreview.ts') })
 const { reportPayroll } = load('src/payrollReportInputs.js', { './data': data })
 const period = data.payPeriods.find(p => p.half === 'B')
 const employee = { id: 'test', branch: 'Guimba', shift: 'Morning Shift', role: 'Nurse' }

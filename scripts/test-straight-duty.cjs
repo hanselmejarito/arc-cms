@@ -6,7 +6,7 @@ function load(path,deps={}) {
   new Function('exports','require',js)(exports,n=>deps[n]||require(n))
   return exports
 }
-const data=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./timeFormat':load('src/timeFormat.js')})
+const data=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':load('src/timeFormat.js')})
 const people=fs.readFileSync('src/screens/People.jsx','utf8')
 const calcSource=people.slice(people.indexOf('export function calc('),people.indexOf('export function EmployeesPage'))
 const calcJs=ts.transpileModule(calcSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText

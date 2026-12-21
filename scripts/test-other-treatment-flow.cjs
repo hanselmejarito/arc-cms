@@ -159,7 +159,7 @@ async function main() {
         const groupRows = () => tx.otherTreatment.findMany({where:{visitId:groupId},include:{patient:{select:{id:true,name:true}},payment:true}})
         let pendingRows = domain.otherPendingClients(await groupRows())
         assert.equal(pendingRows.length,1);assert.equal(pendingRows[0].amount,1900);assert.equal(pendingRows[0].status,'Pending')
-        const data = load(path.join('src','data.js'), { '../lib/shiftPreview': load(path.join('lib','shiftPreview.ts'), {}), './timeFormat': load(path.join('src','timeFormat.js'), {}) })
+        const data = load(path.join('src','data.js'), { '../lib/shiftPreview': load(path.join('lib','shiftPreview.ts'), {}), './complaintRegions.js':load('src/complaintRegions.js', {}), './timeFormat': load(path.join('src','timeFormat.js'), {}) })
         assert.equal(data.isSale(pendingRows[0]),false)
         const prices = await call(other,'GET','/other-treatments/:id/prices',{id:pendingRows[0].otherTreatmentId})
         assert.equal(prices.statusCode,200);assert.equal(prices.body.items.length,2)
@@ -285,6 +285,8 @@ async function main() {
         assert.equal((await call(ops,'POST','/attendance/in',{}, {branch:'Paniqui'},limitedNurse)).statusCode,403)
         process.env.TEMPORARY_BRANCH_ENABLED='true'
         try {
+          // Establish today's baseline inside the rollback transaction.
+          await tx.branch.update({where:{name:'Guimba'},data:{night:true}})
           const futureOff=new Date(Date.now()+5*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Manila'})
           const scheduledOff={...scheduleBody,effectiveFrom:futureOff,nightEnabled:false,nightStart:null,nightEnd:null}
           assert.equal((await call(ops,'PATCH','/branches/:name',{name:'Guimba'},{night:false,schedule:scheduledOff},nightUser)).statusCode,200)
@@ -294,10 +296,12 @@ async function main() {
           assert.equal(await branchSchedules.branchNightAt(tx,savedBranch,futureOff),false)
           const previousDate=new Date(Date.parse(today+'T00:00:00Z')-86400000).toISOString().slice(0,10)
           await tx.attendance.create({data:{id:tag+'-stale-duty',userId:tag,date:previousDate,branch:'Guimba',clockIn:'07:00'}})
-          assert.equal((await call(ops,'POST','/attendance/in',{}, {branch:'Paniqui'},limitedNurse)).statusCode,409)
-          await tx.attendance.update({where:{id:tag+'-stale-duty'},data:{clockOut:'16:00'}})
+          // A missed punch from yesterday must not block today's duty or be auto-closed.
           const morning=await call(ops,'POST','/attendance/in',{}, {branch:'Paniqui'},limitedNurse)
+          assert.equal((await tx.attendance.findUniqueOrThrow({where:{id:tag+'-stale-duty'}})).clockOut,'')
+          assert.equal((await call(ops,'POST','/attendance/in',{}, {branch:'Paniqui'},limitedNurse)).statusCode,409)
           assert.equal(morning.statusCode,200);assert.equal(morning.body.branch,'Paniqui');assert.equal(morning.body.homeBranchAtMorning,'Guimba')
+          // Keep yesterday open while verifying today's vaccinator and signature.
           assert.equal((await nurseDuty.nursesByDuty(tx)).find(n=>n.id===employeeId).dutyBranch,'Paniqui')
           assert.equal((await staffResolver(tx,savedSignerId,'Nurse','Synthetic Staff','Paniqui',managedNurse.body.updatedAt)).image,savedImage)
           await assert.rejects(()=>staffResolver(tx,savedSignerId,'Nurse','Synthetic Staff','Guimba',managedNurse.body.updatedAt))
@@ -360,7 +364,7 @@ async function main() {
         const patientSource=source.slice(source.indexOf('const patientSchema ='),source.indexOf("clinicalRouter.get('/patients/match'"))
         const admissionSource=source.slice(source.indexOf('const admitSchema ='),source.indexOf('function openBillLines('))
         let admissionHandler
-        const admissionDeps={z:require('zod').z,clinicalRouter:{post:(_p,_g,h)=>{admissionHandler=h}},requirePage:()=>()=>{},prisma:db,optionalPhoto:()=>undefined,hasPatientAddress:undefined,samePerson:realClinical.samePerson,temporaryPatientAllowed:async()=>true,inScopeEncounter:()=>true,canAccessBranch:()=>true,servicingBranch:e=>e.branch,statusOf:realClinical.statusOf,ageFrom:realClinical.ageFrom,fullName:realClinical.fullName,nextPrefixedId:registryTools.nextPrefixedId,issueRegistry:registryTools.issueRegistry,issueTxn:registryTools.issueTxn,blankHistory:realClinical.blankHistory,blankTt:realClinical.blankTt,blankErig:realClinical.blankErig,blankProgress:realClinical.blankProgress,audit:async()=>{},patientClient:x=>x,encounterClient:x=>x,paymentClient:x=>x}
+        const admissionDeps={clinicDate:clinical.clinicDate,z:require('zod').z,clinicalRouter:{post:(_p,_g,h)=>{admissionHandler=h}},requirePage:()=>()=>{},prisma:db,optionalPhoto:()=>undefined,hasPatientAddress:undefined,samePerson:realClinical.samePerson,temporaryPatientAllowed:async()=>true,inScopeEncounter:()=>true,canAccessBranch:()=>true,servicingBranch:e=>e.branch,statusOf:realClinical.statusOf,ageFrom:realClinical.ageFrom,fullName:realClinical.fullName,nextPrefixedId:registryTools.nextPrefixedId,issueRegistry:registryTools.issueRegistry,issueTxn:registryTools.issueTxn,blankHistory:realClinical.blankHistory,blankTt:realClinical.blankTt,blankErig:realClinical.blankErig,blankProgress:realClinical.blankProgress,audit:async()=>{},patientClient:x=>x,encounterClient:x=>x,paymentClient:x=>x}
         delete admissionDeps.hasPatientAddress
         const admissionJs=ts.transpileModule(patientSource+admissionSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
         new Function(...Object.keys(admissionDeps),admissionJs)(...Object.values(admissionDeps))
@@ -368,7 +372,7 @@ async function main() {
         await admissionHandler({user,body:{mode:'New patient',visit:{branch:'Talavera',date:today,billing:'Walk-in'},patient:{first:'Synthetic',last:tag,birthday:'1990-01-01',sex:'Male',contact:'00000000000',address:'Synthetic address',municipality:'Talavera',branch:'Talavera'}}},admissionResult)
         assert.equal(admissionResult.statusCode,200)
         assert.equal(admissionResult.body.encounter.day14Workflow,'optional')
-        assert.equal(admissionResult.body.payment.status,'Pending')
+        assert.equal(admissionResult.body.payment,null) // Billing starts after admission.
         console.log('Synthetic Talavera new admission and registry issuance: PASS')
         // PrEP must become a paid Walk-in without changing membership or past treatment.
         await tx.patient.update({where:{id:tag},data:{philhealth:true}})
@@ -380,14 +384,13 @@ async function main() {
         const prepDeps={...load(path.join('lib','treatmentRecordLock.ts'),{}),PHILHEALTH_VERIFICATION_PENDING:'PhilHealth verification required',missingRequiredConsent:load(path.join('lib','consentPolicy.ts'),{}).missingRequiredConsent,clinicalRouter:{patch:(_p,_g,h)=>{rerPatch=h}},requirePage:()=>()=>{},prisma:db,inScopeEncounter:()=>true,HIGH_RISK_SITES:realClinical.HIGH_RISK_SITES,boosterServiceForBrand:prepPolicy.boosterServiceForBrand,isBoosterVaccineLine:prepPolicy.isBoosterVaccineLine,PHILHEALTH_CATEGORY_III_PACKAGE:load(path.join('lib','philhealthPackage.ts'),{}).PHILHEALTH_CATEGORY_III_PACKAGE,blankErig:realClinical.blankErig,blankTt:realClinical.blankTt,servicingBranch:e=>e.branch,issueTxn:registryTools.issueTxn,nextPrefixedId:registryTools.nextPrefixedId,audit:async()=>{},encounterClient:x=>x,paymentClient:x=>x,inventoryClient:x=>x,movementClient:x=>x,clinicDate:()=>today,readSignature:()=>null}
         const prepSource=source.slice(source.indexOf('function openBillLines('),source.indexOf('const realDate ='))
         const prepJs=ts.transpileModule(prepSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
-        new Function(...Object.keys(prepDeps),prepJs)(...Object.values(prepDeps))
+        const syncPrepBill=new Function(...Object.keys(prepDeps),prepJs+'\nreturn syncOpenBill')(...Object.values(prepDeps))
         const prepResult=router.createRes()
         await rerPatch({params:{id:prepId},user,userAgent:'synthetic',body:{preExp:true,booster:false,rer:true,vaccine:'PVRV',brand:'Bioshoot',regimen:'ID'}},prepResult)
         assert.equal(prepResult.statusCode,200)
         assert.equal(prepResult.body.billing,'Walk-in')
         assert.equal((await tx.patient.findUniqueOrThrow({where:{id:tag}})).philhealth,true)
-        const prepBill=await tx.payment.findMany({where:{encounterId:prepId}})
-        assert.equal(prepBill.length,1);assert.equal(prepBill[0].classification,'Walk-in');assert.equal(prepBill[0].status,'Pending');assert.equal(prepBill[0].amount,750)
+        assert.equal(await tx.payment.count({where:{encounterId:prepId}}),0)
         const oldPrep=tag+'-old-prep'
         await tx.encounter.create({data:{id:oldPrep,registry:oldPrep+'-registry',patientId:tag,branch:'Guimba',date:today,rer:true,consentSignature:'synthetic signed',preExp:true,billing:'PhilHealth',wound:{},history:{},tt:{},erig:{},progress:{}}})
         await tx.dose.create({data:{id:oldPrep+'-D0',encounterId:oldPrep,day:'D0',date:today,dose:'0.1 mL × 2 sites ID',vaccinator:'Synthetic Staff',branch:'Guimba'}})
@@ -422,7 +425,7 @@ async function main() {
         assert.equal(await tx.auditLog.count({where:{record:tag+'-observation-registry',action:'Day 14 workflow clinically reviewed'}}),1)
         console.log('Animal status history, access and clinical review: PASS')
         const phPolicy=load(path.join('lib','philhealthPackage.ts'),{})
-        const noteSource=source.slice(source.indexOf("clinicalRouter.post('/notes'"),source.indexOf('const SERVICE_PRICES:'))
+        const noteSource=source.slice(source.indexOf("clinicalRouter.post('/notes'"),source.indexOf('const noteText ='))
         let noteHandler
         const noteDeps={clinicalRouter:{post:(_p,_g,h)=>{noteHandler=h}},requirePage:()=>()=>{},prisma:db,inScopeEncounter:()=>true,readSignature:load(path.join('lib','signatureInput.ts'),{}).readSignature,resolveStaffSignature:staffResolver,auditSavedSignatureUse:staffTools.auditSavedSignatureUse,servicingBranch:e=>e.branch,clinicDate:()=>today,nextPrefixedId:async()=>tag+'-saved-note',audit:async()=>{},noteClient:x=>x}
         const noteJs=ts.transpileModule(noteSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
@@ -460,12 +463,18 @@ async function main() {
         const followupTools=load(path.join('lib','followupCharge.ts'),{'./billingPolicy.js':prepPolicy,'./philhealthPackage.js':phPolicy,'./registry.js':registryTools})
         const phDeps={...load(path.join('src','doseSide.js'),{}),SERVICE_PRICES:{'Tetanus Toxoid':300,'ERIG (serum)':2600},z:require('zod').z,clinicalRouter:{post:(p,_g,h)=>{phHandlers[p]=h},get:()=>{},patch:()=>{},delete:()=>{}},requirePage:()=>()=>{},prisma:db,inScopeEncounter:()=>true,servicingBranch:e=>e.branch,NURSE_ROLE:'Nurse',caseInfo:realClinical.caseInfo,protocolOf:realClinical.protocolOf,isPhilhealthCashFollowUp:phPolicy.isPhilhealthCashFollowUp,boosterServiceForBrand:prepPolicy.boosterServiceForBrand,isBoosterVaccineLine:prepPolicy.isBoosterVaccineLine,ensureFollowupCharge:followupTools.ensureFollowupCharge,clinicDate:()=>today,clinicTime:()=> '12:00',issueTxn:async()=>tag+'-ph-txn-'+(++phPaymentNo),nextPrefixedId:async()=>tag+'-ph-pay-'+(++phRowNo),audit:async()=>{},paymentClient:x=>x,doseClient:x=>x,inventoryClient:x=>x,movementClient:x=>x,visitNeedsPay:realClinical.visitNeedsPay,visitPaid:realClinical.visitPaid,readSignature:()=>null,resolveStaffSignature:staffResolver,auditSavedSignatureUse:staffTools.auditSavedSignatureUse,createDoseInTx:async(tx,enc,input)=>({created:await tx.dose.create({data:{id:enc.id+'-'+input.day,encounterId:enc.id,day:input.day,date:input.date,dose:input.dose,vaccinator:input.vaccinator,branch:'Guimba',signature:input.signature||null,signatureMethod:input.signatureMethod||null,recordedBy:input.recordedBy||null}}),consumed:{line:{}},movement:{}})}
         const phJs=ts.transpileModule(phSource,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.None}}).outputText
+        phDeps.syncOpenBill=syncPrepBill
         phDeps.resolveVaccinator=async(db,branch,name)=>db.employee.findFirst({where:{name,branch,role:'Nurse',status:'Active'}})
         new Function(...Object.keys(phDeps),phJs)(...Object.values(phDeps))
         async function phCall(path,body,id=phId,actor=user){const r=router.createRes();await phHandlers[path]({params:{id},user:actor,userAgent:'synthetic',body},r);return r}
         const doseBody=day=>({day,date:today,time:'09:00',dose:'1 vial IM',side:'L',animalStatus:'Alive',vaccinator:'Synthetic Staff'})
         const prepDose={...doseBody('D0'),dose:'0.1 mL × 2 sites ID',side:'L/R',animalStatus:''}
         assert.equal((await phCall('/encounters/:id/doses',prepDose,prepId)).statusCode,200)
+        assert.equal(await tx.payment.count({where:{encounterId:prepId}}),1)
+        const prepEncounter=await tx.encounter.findUniqueOrThrow({where:{id:prepId}})
+        for(let i=0;i<2;i++) await syncPrepBill(tx,prepEncounter,prepEncounter,'Synthetic Patient',true)
+        const prepBill=await tx.payment.findMany({where:{encounterId:prepId}})
+        assert.equal(prepBill.length,1);assert.equal(prepBill[0].classification,'Walk-in');assert.equal(prepBill[0].status,'Pending');assert.equal(prepBill[0].amount,750)
         await tx.payment.updateMany({where:{encounterId:prepId,status:'Pending'},data:{status:'Paid'}})
         assert.equal((await phCall('/encounters/:id/doses',{...prepDose,day:'D7'},prepId)).statusCode,200)
         assert.equal(await tx.payment.count({where:{encounterId:prepId,followUpDay:'D7',status:'Pending'}}),1)

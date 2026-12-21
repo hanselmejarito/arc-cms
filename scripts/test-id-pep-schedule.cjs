@@ -1,7 +1,7 @@
 const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict')
 function load(file,deps={}){const js=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;const exports={};new Function('require','exports','module',js)(n=>n in deps?deps[n]:require(n),exports,{exports});return exports}
 const shifts=load('lib/shiftPreview.ts'),time=load('src/timeFormat.js')
-const client=load('src/data.js',{'../lib/shiftPreview':shifts,'./timeFormat':time}),server=load('lib/clinical.ts')
+const client=load('src/data.js',{'../lib/shiftPreview':shifts,'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':time}),server=load('lib/clinical.ts')
 const e={id:'E',date:'2026-11-27',seriesStartDate:'2026-11-27',rer:true,died:false,preExp:false,booster:false,category:'III',pepEligible:true,regimen:'ID',animalStatus:'Dead',day14Workflow:'legacy'}
 const d=(day,date)=>({encounterId:'E',day,date})
 for(const system of [client,server]){

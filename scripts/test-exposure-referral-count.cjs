@@ -1,6 +1,6 @@
 const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict')
 function load(file,deps={}){const o={};new Function('require','exports','module',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(n=>n in deps?deps[n]:require(n),o,{exports:o});return o}
-const groups=load('src/exposureCaseGroups.js'),data=load('src/data.js',{'./timeFormat':load('src/timeFormat.js'),'../lib/shiftPreview':load('lib/shiftPreview.ts')})
+const groups=load('src/exposureCaseGroups.js'),data=load('src/data.js',{'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':load('src/timeFormat.js'),'../lib/shiftPreview':load('lib/shiftPreview.ts')})
 const base={patientId:'P',date:'2026-11-27',rer:true,branch:'Talugtug',category:'II',pepEligible:true,regimen:'ID',preExp:false,booster:false}
 const a={...base,id:'A',receivingEncounterId:'B'},b={...base,id:'B',branch:'Guimba',continuedFromEncounterId:'A',receivingEncounterId:'C',date:'2026-12-01'},c={...base,id:'C',branch:'Cabanatuan',continuedFromEncounterId:'B',date:'2026-12-02'}
 const independent={...base,id:'NEW',date:'2026-12-03'}

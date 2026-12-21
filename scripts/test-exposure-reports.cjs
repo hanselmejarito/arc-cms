@@ -1,6 +1,6 @@
 const fs=require('node:fs'),ts=require('typescript'),assert=require('node:assert/strict')
 function load(file,deps={}){const js=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const out={};new Function('exports','require',js)(out,n=>deps[n]||require(n));return out}
-const data=load('src/data.js',{'./timeFormat':load('src/timeFormat.js'),'../lib/shiftPreview':load('lib/shiftPreview.ts')})
+const data=load('src/data.js',{'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':load('src/timeFormat.js'),'../lib/shiftPreview':load('lib/shiftPreview.ts')})
 const patient={id:'P',name:'Synthetic',birthday:'1990-01-01',sex:'Male'}
 const common={patientId:'P',date:'2026-11-25',biteDate:'2026-11-24',rer:true,category:'III',pepEligible:true,regimen:'ID',erig:{},wound:[],branch:'Guimba'}
 const cases=[{...common,id:'1',registry:'1',animal:'Cat',pet:true,stray:false,biteType:'Bite',washed:true},{...common,id:'2',registry:'2',animal:'Cat',pet:true,stray:false,biteType:'Bite',washed:true},{...common,id:'3',registry:'3',animal:'Dog',pet:false,stray:false,biteType:'Non-Bite',washed:false,booster:true,category:'II'},{...common,id:'4',registry:'4',preExp:true,animal:'',pet:null,stray:null,biteType:'',washed:null}]

@@ -1,6 +1,6 @@
 const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict')
 function load(file,deps={}){const out={};new Function('require','exports','module',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(n=>n in deps?deps[n]:require(n),out,{exports:out});return out}
-const client=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./timeFormat':load('src/timeFormat.js')}),label=load('src/registryDose.js').registryDoseLabel
+const client=load('src/data.js',{'../lib/shiftPreview':load('lib/shiftPreview.ts'),'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':load('src/timeFormat.js')}),label=load('src/registryDose.js').registryDoseLabel
 const e={id:'E',patientId:'P',registry:'R',branch:'Talugtug',date:'2026-11-01',rer:true,preExp:false,booster:false,category:'III',pepEligible:true,regimen:'ID',animalStatus:'Alive',erig:{},brand:'Bioshoot'}
 const p={id:'P',name:'Synthetic Patient',birthday:'1990-01-01',sex:'Male',address:'Test'}
 const doses=[{encounterId:'E',day:'D0',date:'2026-11-01',branch:'Talugtug'},{encounterId:'E',day:'D3',date:'2026-11-04',branch:'Talugtug'},{encounterId:'E',day:'D7',date:'2026-11-08',branch:'Talugtug',externalFacility:'Manila Clinic',externalSource:'Patient-reported'}]

@@ -1,6 +1,6 @@
 const fs=require('node:fs'),ts=require('typescript'),assert=require('node:assert/strict')
 function load(file,deps={}){const js=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const out={};new Function('exports','require',js)(out,n=>deps[n]||require(n));return out}
-const data=load('src/data.js',{'./timeFormat':load('src/timeFormat.js'),'../lib/shiftPreview':load('lib/shiftPreview.ts')})
+const data=load('src/data.js',{'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':load('src/timeFormat.js'),'../lib/shiftPreview':load('lib/shiftPreview.ts')})
 const doses=[{encounterId:'E',day:'D0',date:'2026-11-26',branch:'Talugtug'},{encounterId:'R',day:'D3',date:'2026-11-28',branch:'Guimba'},{encounterId:'R',day:'D7',date:'2026-11-28',branch:'Guimba'}]
 const e={id:'E',receivingEncounterId:'R',patientId:'P',registry:'A',date:'2026-11-26',rer:true,category:'III',pepEligible:true,regimen:'ID',branch:'Talugtug',erig:{},wound:[]}
 const row=data.registryRows([e],doses,[{id:'P',name:'Test',birthday:'1990-01-01',sex:'Male'}])[0]

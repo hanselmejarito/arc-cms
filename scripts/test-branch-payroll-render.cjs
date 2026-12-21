@@ -1,7 +1,7 @@
 const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict')
 const React=require('react'),{renderToStaticMarkup}=require('react-dom/server')
 function load(file,deps={}){const js=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;const out={};new Function('require','exports','module',js)(n=>n in deps?deps[n]:require(n),out,{exports:out});return out}
-const shifts=load('lib/shiftPreview.ts'),timeFormat=load('src/timeFormat.js'),eligibility=load('src/payrollEligibility.js'),data=load('src/data.js',{'../lib/shiftPreview':shifts,'./timeFormat':timeFormat}),basis=load('src/payrollBasis.js'),allocation=load('src/dutyAllocation.js')
+const shifts=load('lib/shiftPreview.ts'),timeFormat=load('src/timeFormat.js'),eligibility=load('src/payrollEligibility.js'),data=load('src/data.js',{'../lib/shiftPreview':shifts,'./complaintRegions.js':load('src/complaintRegions.js'), './timeFormat':timeFormat}),basis=load('src/payrollBasis.js'),allocation=load('src/dutyAllocation.js')
 const clinic=load('src/clinicName.js')
 const branch=load('src/branchPayroll.js',{'./data':data,'./dutyAllocation':allocation,'./payrollEligibility':eligibility})
 const summary=load('src/branchPayrollSummary.js',{'./data':data,'./dutyAllocation':allocation,'./branchPayroll':branch,'./payrollEligibility':eligibility})

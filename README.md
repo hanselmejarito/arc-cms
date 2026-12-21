@@ -2,6 +2,10 @@
 
 Next.js app (UI + `/api`) and PostgreSQL. The previous Vite + Express stack is in the sibling repo `cms_backup`.
 
+## Staff access and verification
+
+An administrator supplies a temporary password when creating a staff login and updates it in Users & Roles before live access. Keep credentials out of source control. Use a dedicated local database with fictional records for regression tests. Apply migrations to the test database first because schema push alone omits SQL-only login controls. See HANDOFF.md for outstanding release checks.
+
 ## Stack
 
 - Next.js 15 (React UI + `/api` route handlers)
