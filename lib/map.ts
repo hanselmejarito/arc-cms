@@ -99,6 +99,7 @@ export function encounterClient(e: Encounter) {
     day0BillingMode: e.day0BillingMode,
     progress: e.progress,
     doctor: e.doctor,
+    doctorDisplayName: e.doctor.trim().toUpperCase() === 'JAYSON ABALOS' ? e.doctorDisplayName : null,
     doctorSignature: e.doctorSignature,
     doctorSignatureMethod: e.doctorSignatureMethod,
     doctorSignedAt: e.doctorSignedAt,

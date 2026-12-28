@@ -389,7 +389,7 @@ export function RerSheet({e,p,doses}){
      <div className="arc-doc">
       <div className="arc-sign-name arc-signature-slot">
        {e.doctorSignature&&<ClearPrintSignature src={e.doctorSignature} alt="Doctor signature" className="arc-signature-overlay" strengthen/>}
-       <span>{e.doctor||''}</span>
+       <span>{e.doctorDisplayName||e.doctor||''}</span>
       </div>
       <div className="arc-sign-rule" aria-hidden="true"/>
       <p className="arc-sign-label">{e.doctor&&!e.doctorSignature?'Doctor’s Signature · Pending':'Doctor’s Signature'}</p>

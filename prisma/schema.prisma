@@ -156,6 +156,7 @@ model Encounter {
   day0BillingMode            String          @default("legacy")
   progress                   Json
   doctor                     String          @default("")
+  doctorDisplayName          String?
   doctorSignature            String?
   doctorSignatureMethod      String?
   doctorSignedAt             DateTime?

@@ -855,7 +855,7 @@ opsRouter.get('/staff-signatures', requireAny('employees','exposure','treatments
 })
 opsRouter.post('/staff-signatures', requirePage('employees'), async (req,res)=>{
   if(!PEOPLE_ADMINS.includes(req.user!.role as typeof PEOPLE_ADMINS[number]))return deny(res,'This role cannot manage saved signatures')
-  const p=z.object({id:z.string().optional(),kind:z.enum(['Doctor','Nurse']),name:z.string().trim().max(150).default(''),employeeId:z.string().optional(),image:z.string().min(1).max(350000),method:z.enum(['pen','upload']),active:z.boolean().default(true),reason:z.string().trim().max(500).default(''),expectedUpdatedAt:z.string().optional()}).safeParse(req.body)
+  const p=z.object({id:z.string().optional(),kind:z.enum(['Doctor','Nurse']),name:z.string().trim().max(150).default(''),employeeId:z.string().optional(),image:z.string().min(1).max(350000),method:z.enum(['pen','upload']),active:z.boolean().default(true),reason:z.string().trim().max(500).default(''),expectedUpdatedAt:z.string().optional(),correctDoctorName:z.boolean().optional()}).safeParse(req.body)
   if(!p.success)return deny(res,'Enter valid signer and signature details.',400)
   const f=p.data; let signature:ReturnType<typeof readSignature>
   try{signature=readSignature(f.image,f.method)}catch{return deny(res,'Choose a valid signature.',400)}
@@ -865,12 +865,22 @@ opsRouter.post('/staff-signatures', requirePage('employees'), async (req,res)=>{
   const name=emp?.name||f.name;if(!name)return deny(res,'Enter the doctor name.',400)
   const old=f.id?await prisma.staffSignature.findUnique({where:{id:f.id}}):null
   if(f.id&&!old)return deny(res,'Signer not found.',404)
-  if(old&&(old.kind!==f.kind||(old.employeeId||'')!==(emp?.id||'')||(!emp&&old.name!==name)))return deny(res,'The signer identity cannot be changed.',409)
+  if(old&&(old.kind!==f.kind||(old.employeeId||'')!==(emp?.id||'')||(!emp&&old.name!==name&&!f.correctDoctorName)))return deny(res,'The signer identity cannot be changed.',409)
   if(old&&(!f.reason||!f.expectedUpdatedAt||old.updatedAt.toISOString()!==f.expectedUpdatedAt))return deny(res,'Enter a reason and reload if the signature changed.',409)
+  if(f.correctDoctorName&&(!old||old.kind!=='Doctor'||!old.active||old.name===name||f.image!==old.image||f.method!==old.method||!f.active))return deny(res,'Correct only the name of an active doctor signature.',400)
   if(!old&&await prisma.staffSignature.findFirst({where:f.kind==='Nurse'?{kind:'Nurse',employeeId:emp!.id}:{kind:'Doctor',name:{equals:name,mode:'insensitive'}}}))return deny(res,'This signer already has a saved signature.',409)
   try{
     const saved=await prisma.$transaction(async tx=>{
       let row
+      if(old&&f.correctDoctorName){
+        const duplicate=await tx.staffSignature.findFirst({where:{kind:'Doctor',name:{equals:name,mode:'insensitive'},id:{not:old.id}}})
+        if(duplicate)throw new Error('Signature changed: the corrected name already exists.')
+        const retired=await tx.staffSignature.updateMany({where:{id:old.id,updatedAt:old.updatedAt,active:true},data:{active:false}})
+        if(!retired.count)throw new Error('Signature changed. Reload and try again.')
+        row=await tx.staffSignature.create({data:{kind:'Doctor',name,image:old.image,method:old.method,active:true}})
+        await tx.auditLog.create({data:{userId:req.user!.id,userName:req.user!.name+' ('+req.user!.role+')',module:'Signature',action:'Doctor signature name corrected',record:old.id+' → '+row.id,branch:'All branches',oldValue:old.name,newValue:row.name+' · '+f.reason,time:clinicDate(),device:req.userAgent}})
+        return row
+      }
       if(old){const changed=await tx.staffSignature.updateMany({where:{id:old.id,updatedAt:old.updatedAt},data:{name,image:signature!.image,method:signature!.method,active:f.active}});if(!changed.count)throw new Error('Signature changed. Reload and try again.');row=await tx.staffSignature.findUniqueOrThrow({where:{id:old.id}})}
       else row=await tx.staffSignature.create({data:{kind:f.kind,name,employeeId:emp?.id||null,image:signature!.image,method:signature!.method,active:f.active}})
       await tx.auditLog.create({data:{userId:req.user!.id,userName:req.user!.name+' ('+req.user!.role+')',module:'Signature',action:old?'Saved staff signature updated':'Saved staff signature created',record:name,branch:emp?.branch||'All branches',oldValue:old?(old.active?'Active':'Disabled'):'',newValue:old?(f.active?'Active':'Disabled')+' · '+f.reason:f.kind,time:clinicDate(),device:req.userAgent}})

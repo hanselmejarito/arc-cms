@@ -69,7 +69,7 @@ signatureCorrectionsRouter.post('/signature-corrections/:kind/:id', async (req, 
     const updated = kind === 'patient'
       ? await tx.encounter.updateMany({ where: { id, consentSignature: previousImage }, data: { consentSignature: signature!.image, consentBy: parsed.data.signer, consentSignedAt: now, consentRecordedBy: user.id, consent: true } })
       : kind === 'doctor'
-        ? await tx.encounter.updateMany({ where: { id, doctorSignature: previousImage }, data: { doctorSignature: signature!.image, doctor: parsed.data.signer, doctorSignatureMethod: signature!.method, doctorSignedAt: now, doctorRecordedBy: user.id } })
+        ? await tx.encounter.updateMany({ where: { id, doctorSignature: previousImage }, data: { doctorSignature: signature!.image, doctor: parsed.data.signer, doctorDisplayName: null, doctorSignatureMethod: signature!.method, doctorSignedAt: now, doctorRecordedBy: user.id } })
         : await tx.progressNote.updateMany({ where: { id, signature: previousImage, voidedAt: null, revision: n!.revision }, data: { signature: signature!.image, staff: parsed.data.signer, signatureMethod: signature!.method, signedAt: now, recordedBy: user.id, revision: { increment: 1 } } })
     if (!updated.count) return null
     await tx.signatureCorrection.create({ data: {
