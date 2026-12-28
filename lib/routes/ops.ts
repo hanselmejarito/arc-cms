@@ -855,7 +855,7 @@ opsRouter.get('/staff-signatures', requireAny('employees','exposure','treatments
 })
 opsRouter.post('/staff-signatures', requirePage('employees'), async (req,res)=>{
   if(!PEOPLE_ADMINS.includes(req.user!.role as typeof PEOPLE_ADMINS[number]))return deny(res,'This role cannot manage saved signatures')
-  const p=z.object({id:z.string().optional(),kind:z.enum(['Doctor','Nurse']),name:z.string().trim().max(150).default(''),employeeId:z.string().optional(),image:z.string().min(1).max(350000),method:z.enum(['pen','upload']),active:z.boolean().default(true),reason:z.string().trim().max(500).default(''),expectedUpdatedAt:z.string().optional(),correctDoctorName:z.boolean().optional()}).safeParse(req.body)
+  const p=z.object({id:z.string().optional(),kind:z.enum(['Doctor','Nurse']),name:z.string().trim().max(150).default(''),employeeId:z.string().nullish(),image:z.string().min(1).max(350000),method:z.enum(['pen','upload']),active:z.boolean().default(true),reason:z.string().trim().max(500).default(''),expectedUpdatedAt:z.string().optional(),correctDoctorName:z.boolean().optional()}).safeParse(req.body)
   if(!p.success)return deny(res,'Enter valid signer and signature details.',400)
   const f=p.data; let signature:ReturnType<typeof readSignature>
   try{signature=readSignature(f.image,f.method)}catch{return deny(res,'Choose a valid signature.',400)}
