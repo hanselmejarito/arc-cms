@@ -693,3 +693,10 @@ html.print-admission .soap-signature-overlay{max-width:30mm;max-height:16mm}
 .location-picker [role=listbox]>div{padding:10px 12px;font-size:13px;cursor:pointer}
 .location-picker [role=option]:hover,.location-picker [aria-selected=true]{background:#dbf3ef;color:#075b55}
 :root[data-theme=dark] .location-picker [role=listbox]{background:#172238;color:#dbe7ef}
+.table-link.discard-vial-action {
+  margin-inline-start: 16px;
+  color: #c2410c;
+}
+:root[data-theme=dark] .table-link.discard-vial-action {
+  color: #fdba74;
+}
