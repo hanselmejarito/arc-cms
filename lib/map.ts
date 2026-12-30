@@ -274,6 +274,7 @@ export function receivedClient(x: ReceivedRow) {
 export function movementClient(x: Movement) {
   return {
     id: x.id,
+    stockLineId: x.stockLineId,
     date: x.date,
     time: x.time,
     by: x.by,
