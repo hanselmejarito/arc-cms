@@ -15,7 +15,7 @@ import {
   visitNeedsPay, visitPaid
 } from '../clinical.js'
 import { autoDay0Skip, createDoseInTx, day0DoseOf, resolveVaccinator, tryAutoDay0 } from '../doses.js'
-import { applyConsume, applyRestore, doseUses } from '../inventory.js'
+import { applyConsume, applyRestore, doseUses, protectDiscardedVials } from '../inventory.js'
 import { nextId } from '../ids.js'
 import {
   doseClient, encounterClient, inventoryClient, movementClient, noteClient, patientClient,
@@ -1597,6 +1597,13 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
       let movement: Movement | null = null
       if (delta !== 0 && !existing.batch) throw new Error('The original dose batch is missing. Ask Admin to review the stock record before correcting the number of sites.')
       if (delta !== 0 && !existing.stockLineId && await tx.inventoryLine.count({ where: { item: enc.brand, branch: servicing, batch: existing.batch } }) !== 1) throw new Error('The original stock line is ambiguous. Ask Admin to review this dose before correcting it.')
+      if (delta !== 0) {
+        const stockLineId = existing.stockLineId || (await tx.inventoryLine.findFirst({
+          where: { item: enc.brand, branch: servicing, batch: existing.batch },
+          select: { id: true }
+        }))?.id
+        if (stockLineId) await protectDiscardedVials(tx, stockLineId, existing.createdAt)
+      }
       if (delta > 0) {
         const consumed = await applyConsume(tx, enc.brand, servicing, delta, existing.batch, existing.stockLineId || undefined)
         if ('error' in consumed) throw new Error(consumed.error)
@@ -1667,6 +1674,7 @@ clinicalRouter.patch('/encounters/:id/doses/:day', requirePage('treatments'), as
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to correct dose'
+    if (msg.startsWith('This batch has a vial discard')) return res.status(409).json({ error: msg })
     if (msg.startsWith('Only a Nurse')) return res.status(403).json({ error: msg })
     if (msg.startsWith('Enter a reason')) return res.status(400).json({ error: msg })
     if (msg.startsWith('The dose changed') || msg.startsWith('Day 0 is locked') || msg.startsWith('Day 3 payment')) return res.status(409).json({ error: msg })

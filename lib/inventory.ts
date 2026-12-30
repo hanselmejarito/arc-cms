@@ -17,6 +17,16 @@ export const ITEM_MASTER = [
 
 export const ITEM_NAMES = ITEM_MASTER.map(m => m.item)
 export const ADJUST_REASONS = ['Damaged', 'Expired', 'Missing', 'Correction', 'Transfer to other branch', 'Other'] as const
+export const OPEN_VIAL_DISCARD = 'Stock Out · discarded open vial'
+
+export async function protectDiscardedVials(tx: Tx, lineId: string, doseCreatedAt: Date) {
+  await tx.$queryRaw`SELECT id FROM "InventoryLine" WHERE id = ${lineId} FOR UPDATE`
+  const discard = await tx.movement.findFirst({
+    where: { stockLineId: lineId, type: OPEN_VIAL_DISCARD, ref: { gte: doseCreatedAt.toISOString() } },
+    select: { id: true }
+  })
+  if (discard) throw new Error('This batch has a vial discard after the original treatment. Ask Admin to reconcile stock before changing the number of sites.')
+}
 export const DOSE_USES: [string, number][] = [
   ['0.1 mL × 2 sites ID', 2],
   ['0.1 mL × 4 sites ID', 4],

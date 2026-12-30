@@ -14,7 +14,7 @@ import { nursesByDuty } from '../nurseDuty.js'
 import { branchNightAt } from '../branchSchedules.js'
 import { shouldResetMorningBreak } from '../attendanceCorrection.js'
 import { currentPayrollPeriod, nextPayrollPeriod, payrollEligibleForPeriod } from '../../src/payrollEligibility.js'
-import { ADJUST_REASONS, ITEM_NAMES, itemMeta } from '../inventory.js'
+import { ADJUST_REASONS, ITEM_NAMES, OPEN_VIAL_DISCARD, itemMeta } from '../inventory.js'
 import {
   attendanceClient, attendanceCorrectionClient, branchClient, contributionOverrideClient, employeeClient, financeClient, inventoryClient, overtimeRequestClient, payrollInputClient,
   ledgerClient, movementClient, receivedClient, refundClient, userClient, doseClient
@@ -33,6 +33,54 @@ const FINANCE_CATS: Record<string, string[]> = {
 }
 const REFUND_APPROVERS = ['Superadmin', 'Admin', 'Nurse', 'PhilHealth Officer', 'Secretary']
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+
+opsRouter.post('/inventory/open-vial/discard', requirePage('adjustments'), async (req, res) => {
+  if (!['Admin', 'Superadmin', 'Nurse'].includes(req.user!.role)) return deny(res, 'Only a Nurse, Admin or Superadmin can close an open vial.')
+  const parsed = z.object({
+    lineId: z.string().min(1),
+    requestId: z.string().uuid(),
+    expectedUses: z.number().int().positive(),
+    expectedBatch: z.string().min(1),
+    reason: z.string().trim().min(1).max(500)
+  }).safeParse(req.body)
+  if (!parsed.success) return deny(res, 'Select an open vial and enter a discard reason.', 400)
+  const { lineId, requestId, expectedUses, expectedBatch, reason } = parsed.data
+  const user = req.user!
+  const result = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "InventoryLine" WHERE id = ${lineId} FOR UPDATE`
+    const line = await tx.inventoryLine.findUnique({ where: { id: lineId } })
+    if (!line || !scopeBranch(user, line.branch)) return { status: 403, error: 'Stock line is unavailable at your branch.' }
+    const id = 'DISCARD-' + requestId
+    const prior = await tx.movement.findUnique({ where: { id } })
+    if (prior) {
+      if (prior.stockLineId !== lineId || prior.type !== OPEN_VIAL_DISCARD) return { status: 409, error: 'Discard request already used.' }
+      return { inventory: inventoryClient(line), movement: movementClient(prior) }
+    }
+    if (line.batch !== expectedBatch || line.uses !== expectedUses || line.stock < 1 || line.uses >= line.usesPerVial) {
+      return { status: 409, error: 'Open vial changed. Refresh inventory before trying again.' }
+    }
+    const discardedUses = line.usesPerVial - line.uses
+    const now = new Date()
+    const updated = await tx.inventoryLine.update({
+      where: { id: lineId }, data: { uses: 0, stock: { decrement: 1 } }
+    })
+    const movement = await tx.movement.create({ data: {
+      id, stockLineId: lineId, date: clinicDate(now), time: clinicTime(now), by: user.name, shift: line.shift,
+      item: line.item, branch: line.branch, batch: line.batch, type: OPEN_VIAL_DISCARD,
+      qty: 1, uses: discardedUses, ref: now.toISOString(), reason
+    } })
+    await tx.auditLog.create({ data: {
+      userId: user.id, userName: user.name + ' (' + user.role + ')', module: 'Inventory', action: 'Discard open vial',
+      record: line.item + ' · ' + line.batch + ' · ' + line.shift + ' · ' + id, branch: line.branch,
+      oldValue: `${line.stock} vials; ${line.uses}/${line.usesPerVial} uses recorded`,
+      newValue: `${updated.stock} vials; 0/${line.usesPerVial} uses recorded; ${discardedUses} uses discarded. Reason: ${reason}`,
+      time: clinicDate(now) + ' · ' + clinicTime(now), device: req.userAgent
+    } })
+    return { inventory: inventoryClient(updated), movement: movementClient(movement) }
+  }, { maxWait: 10000, timeout: 10000 })
+  if ('error' in result) return deny(res, result.error!, result.status)
+  return res.json(result)
+})
 const nowTime = () => new Date().toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit' })
 const toMins = (t: string) => {
   const [h, m] = String(t || '').split(':').map(Number)
