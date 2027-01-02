@@ -975,6 +975,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
         }
       }
       if ('tt' in data) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'followup:' + (existing.continuedFromEncounterId || existing.id)}))`
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'rer-payment:' + existing.id}))`
         const current = await tx.encounter.findUniqueOrThrow({ where: { id: existing.id } })
         if (treatmentChanged('tt', existing.tt, current.tt)) throw new Error('Treatment details changed. Reload and try again.')
@@ -1036,14 +1037,18 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
       }
       if (reverseTt) {
         const related = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
-        const bill = await tx.payment.findFirst({
-          where: { encounterId: { in: related }, service: 'Tetanus Toxoid', OR: [
-            { status: { in: ['Paid', 'Review'] } },
-            { claimValueCentavos: { gt: 0 } },
-            { status: 'Pending', amount: { not: 300 } }
-          ] }
+        const bills = await tx.payment.findMany({
+          where: { encounterId: { in: related }, service: 'Tetanus Toxoid' }
         })
-        if (bill) throw new Error('TT correction requires Admin billing review for the existing TT charge.')
+        const unconfirmedPackageLines = bills.filter(bill =>
+          bill.encounterId === existing.id && bill.status === 'Not billed' && bill.amount === 0 &&
+          bill.classification === 'PhilHealth' && bill.method === 'PhilHealth' &&
+          ['', '—'].includes(bill.reference) && bill.remarks.endsWith('PhilHealth package value, claim not confirmed')
+        )
+        const protectedBill = bills.find(bill => !unconfirmedPackageLines.includes(bill) &&
+          (['Paid', 'Review'].includes(bill.status) || (bill.claimValueCentavos || 0) > 0 ||
+            (bill.status === 'Pending' && bill.amount !== 300)))
+        if (protectedBill) throw new Error('TT correction requires Admin billing review for the existing TT charge.')
         const history = await tx.movement.findMany({
           where: { ref: existing.registry, item: 'Tetanus Toxoid', type: { in: ['Stock Out · treatment', 'Stock correction · TT reversal'] } }
         })
@@ -1079,6 +1084,21 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
           newValue: JSON.stringify({ stock: line.stock, reason: correctionReason, movement: movement.id }),
           time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent
         } })
+        for (const bill of unconfirmedPackageLines) {
+          const removed = await tx.payment.deleteMany({ where: {
+            id: bill.id, status: bill.status, amount: bill.amount, classification: bill.classification,
+            method: bill.method, reference: bill.reference, remarks: bill.remarks,
+            claimValueCentavos: bill.claimValueCentavos
+          } })
+          if (removed.count !== 1) throw new Error('TT correction requires Admin billing review because the TT billing entry changed.')
+          await tx.auditLog.create({ data: {
+            userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')',
+            module: 'Payment', action: 'Removed unconfirmed TT package line after treatment correction',
+            record: existing.registry + ' · ' + bill.id, branch: bill.branch,
+            oldValue: JSON.stringify({ txn: bill.txn, service: bill.service, status: bill.status, claimValueCentavos: bill.claimValueCentavos }),
+            newValue: correctionReason, time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent
+          } })
+        }
       }
       if (signatureToSave || doctorSignatureToSave || savedDoctorSignatureId) {
         const claimed = await tx.encounter.updateMany({ where: { id: existing.id, ...(signatureToSave ? { consentSignature: null } : {}), ...((doctorSignatureToSave || savedDoctorSignatureId) ? { doctorSignature: null } : {}) }, data })
