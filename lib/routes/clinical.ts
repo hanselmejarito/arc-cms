@@ -930,7 +930,6 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   const correctionReason = typeof body.treatmentCorrectionReason === 'string' ? body.treatmentCorrectionReason.trim() : ''
   if (corrections.length && !['Admin', 'Superadmin', 'Nurse'].includes(req.user!.role)) return res.status(403).json({ error: 'Only a Nurse, Admin or Superadmin can correct saved TT or ERIG details.' })
   if (corrections.length && (!correctionReason || correctionReason.length > 500)) return res.status(400).json({ error: 'Enter a correction reason of up to 500 characters.' })
-  if (corrections.includes('tt') && treatmentSnapshot('tt', existing.tt).given === true && treatmentSnapshot('tt', data.tt).given !== true) return res.status(409).json({ error: 'A recorded TT dose cannot be reversed here; inventory needs review.' })
   const pendingDay0SignerId=typeof body.pendingDay0SignerId==='string'?body.pendingDay0SignerId:''
   const pendingDay0Vaccinator=typeof body.pendingDay0Vaccinator==='string'?body.pendingDay0Vaccinator:''
   const pendingDay0SignerVersion=typeof body.pendingDay0SignerVersion==='string'?body.pendingDay0SignerVersion:''
@@ -948,8 +947,10 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     data.doctorRecordedBy = req.user!.id
   }
   const prevTt = (existing.tt || {}) as { given?: boolean; refused?: boolean }
-  const nextTt = ('tt' in data ? data.tt : prevTt) as { given?: boolean; refused?: boolean }
+  const nextTt = ('tt' in data ? data.tt : prevTt) as { given?: boolean; refused?: boolean; withPrevious?: boolean }
   const firstTt = !!nextTt.given && !prevTt.given && !nextTt.refused
+  const reverseTt = corrections.includes('tt') && prevTt.given === true && nextTt.given !== true
+  if (reverseTt && !nextTt.withPrevious && !nextTt.refused) return res.status(400).json({ error: 'Choose With Previous or Refused to correct a recorded TT dose.' })
   const servicing = servicingBranch(existing)
   try {
     const result = await prisma.$transaction(async tx => {
@@ -973,6 +974,11 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
           if (priorDoses.length && !classificationReason) throw new Error('Enter a reason for the classification correction.')
           if (typeChanged && priorDoses.some(d => d.day !== 'D0' || (d.dose === FOUR_SITE_ID && !nextBooster))) throw new Error('Recorded doses need clinical review before changing treatment type.')
         }
+      }
+      if ('tt' in data) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'rer-payment:' + existing.id}))`
+        const current = await tx.encounter.findUniqueOrThrow({ where: { id: existing.id } })
+        if (treatmentChanged('tt', existing.tt, current.tt)) throw new Error('Treatment details changed. Reload and try again.')
       }
       if (day0Selection) {
         const linked = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
@@ -1022,11 +1028,58 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
             type: 'Stock Out · treatment',
             qty: consumed.vials,
             uses: 1,
+            stockLineId: consumed.line.id,
             batch: consumed.line.batch,
             ref: existing.registry,
             reason: 'Treatment usage'
           }
         })
+      }
+      if (reverseTt) {
+        const related = [existing.id, existing.continuedFromEncounterId, existing.receivingEncounterId].filter(Boolean) as string[]
+        const bill = await tx.payment.findFirst({
+          where: { encounterId: { in: related }, service: 'Tetanus Toxoid', OR: [
+            { status: { in: ['Paid', 'Review'] } },
+            { claimValueCentavos: { gt: 0 } },
+            { status: 'Pending', amount: { not: 300 } }
+          ] }
+        })
+        if (bill) throw new Error('TT correction requires Admin billing review for the existing TT charge.')
+        const history = await tx.movement.findMany({
+          where: { ref: existing.registry, item: 'Tetanus Toxoid', type: { in: ['Stock Out · treatment', 'Stock correction · TT reversal'] } }
+        })
+        const reversed = new Set(history.filter(row => row.type === 'Stock correction · TT reversal').map(row => row.reason.split('\n')[0]))
+        const originals = history.filter(row => row.type === 'Stock Out · treatment' && row.qty === 1 && row.uses === 1 && !reversed.has(row.id))
+        const original = originals[0]
+        if (originals.length !== 1 || original.branch !== servicing) throw new Error('TT correction requires Admin inventory review to verify the original stock deduction.')
+        const batches = await tx.inventoryLine.findMany({
+          where: { branch: original.branch, item: original.item, batch: original.batch, ...(original.stockLineId ? { id: original.stockLineId } : {}) },
+          select: { id: true }
+        })
+        if (batches.length !== 1) throw new Error('TT correction requires Admin inventory review to verify the original batch.')
+        const stockId = batches[0].id
+        await tx.$queryRaw`SELECT id FROM "InventoryLine" WHERE id = ${stockId} FOR UPDATE`
+        const stock = await tx.inventoryLine.findUniqueOrThrow({ where: { id: stockId } })
+        if (stock.batch !== original.batch || stock.branch !== original.branch || stock.item !== original.item) throw new Error('Stock changed. Reload and try again.')
+        const sameShift = stock.date === original.date && stock.shift === original.shift && stock.date === clinicDate()
+        line = await tx.inventoryLine.update({
+          where: { id: stockId },
+          data: { stock: { increment: 1 }, ...(sameShift && stock.used > 0 ? { used: { decrement: 1 } } : {}) }
+        })
+        movement = await tx.movement.create({ data: {
+          id: 'TTR-' + original.id, stockLineId: stockId, date: clinicDate(), time: clinicTime(),
+          by: req.user!.name, shift: line.shift, item: line.item, branch: line.branch,
+          type: 'Stock correction · TT reversal', qty: 1, batch: line.batch,
+          ref: existing.registry, reason: original.id + '\n' + correctionReason
+        } })
+        await tx.auditLog.create({ data: {
+          userId: req.user!.id, userName: req.user!.name + ' (' + req.user!.role + ')',
+          module: 'Inventory', action: 'Restored TT vial after treatment correction',
+          record: existing.registry + ' · ' + original.id + ' · ' + line.batch,
+          branch: line.branch, oldValue: String(stock.stock),
+          newValue: JSON.stringify({ stock: line.stock, reason: correctionReason, movement: movement.id }),
+          time: clinicDate() + ' · ' + clinicTime(), device: req.userAgent
+        } })
       }
       if (signatureToSave || doctorSignatureToSave || savedDoctorSignatureId) {
         const claimed = await tx.encounter.updateMany({ where: { id: existing.id, ...(signatureToSave ? { consentSignature: null } : {}), ...((doctorSignatureToSave || savedDoctorSignatureId) ? { doctorSignature: null } : {}) }, data })
@@ -1063,6 +1116,7 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to save'
+    if (msg.startsWith('TT correction requires Admin')) return res.status(409).json({ error: msg })
     if (msg.startsWith('Stock changed') || msg.startsWith('No usable') || msg.startsWith('Insufficient') || msg.startsWith('The saved signature') || msg.startsWith('The selected') || msg.startsWith('Treatment details changed') || msg.startsWith('Day 0 already') || msg.startsWith('Day 0 has a paid') || msg.startsWith('The booster bill changed') || msg.startsWith('Existing payment or PhilHealth claim value') || msg.startsWith('Only a Nurse') || msg.startsWith('Enter a reason for the classification') || msg.startsWith('Recorded doses need clinical review')) return res.status(409).json({ error: msg })
     throw err
   }
