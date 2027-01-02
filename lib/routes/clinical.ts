@@ -893,7 +893,6 @@ clinicalRouter.patch('/encounters/:id', requirePage('exposure'), async (req, res
   const data: Record<string, unknown> = {}
   for (const k of allowed) if (k in body) data[k] = body[k]
   if (day0Selection || becomingBooster || becomingPreExp) data.day0BillingMode = 'recorded'
-  if ('tt' in data && treatmentSnapshot('tt', existing.tt).given === true && treatmentSnapshot('tt', data.tt).given !== true) return res.status(409).json({ error: 'A recorded TT dose cannot be reversed here; inventory needs review.' })
   // The browser may request reuse, but only the server can attach the saved signature and metadata.
   const refusalEvents: Array<{ kind: TreatmentKind; signer: string; time: string; reason: string }> = []
   for (const kind of ['tt', 'erig'] as TreatmentKind[]) {
